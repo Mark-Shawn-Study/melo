@@ -320,45 +320,36 @@ class KugouDirectSongClient implements DirectSongClient {
     );
     final cookies = {...device.toCookies(), ...account.cookies};
 
-    Future<Map<String, dynamic>> request(bool freePart) async {
-      final response = await _auth.request(
-        baseUrl: 'https://gateway.kugou.com',
-        path: '/v5/url',
-        extraParams: {
-          'album_id': extras['albumId']?.toString() ?? '0',
-          'area_code': '1',
-          'hash': hash,
-          'ssa_flag': 'is_fromtrack',
-          'version': '11430',
-          'page_id': '151369488',
-          'quality': quality.param,
-          'album_audio_id': extras['albumAudioId']?.toString() ?? '0',
-          'behavior': 'play',
-          'pid': '2',
-          'cmd': '26',
-          'pidversion': '3001',
-          'IsFreePart': freePart ? '1' : '0',
-          'ppage_id': '463467626,350369493,788954147',
-          'cdnBackup': '1',
-          'module': '',
-          'clientver': '11430',
-          'key': key,
-        },
-        cookies: cookies,
-        headers: const {'x-router': 'trackercdn.kugou.com'},
-        device: device,
-      );
-      return response.body;
-    }
-
-    var body = await request(false);
-    var data = _data(body);
+    final response = await _auth.request(
+      baseUrl: 'https://gateway.kugou.com',
+      path: '/v5/url',
+      extraParams: {
+        'album_id': extras['albumId']?.toString() ?? '0',
+        'area_code': '1',
+        'hash': hash,
+        'ssa_flag': 'is_fromtrack',
+        'version': '11430',
+        'page_id': '151369488',
+        'quality': quality.param,
+        'album_audio_id': extras['albumAudioId']?.toString() ?? '0',
+        'behavior': 'play',
+        'pid': '2',
+        'cmd': '26',
+        'pidversion': '3001',
+        'IsFreePart': '0',
+        'ppage_id': '463467626,350369493,788954147',
+        'cdnBackup': '1',
+        'module': '',
+        'clientver': '11430',
+        'key': key,
+      },
+      cookies: cookies,
+      headers: const {'x-router': 'trackercdn.kugou.com'},
+      device: device,
+    );
+    final body = response.body;
+    final data = _data(body);
     var url = _firstUrl(data['url']);
-    if (url.isEmpty) {
-      body = await request(true);
-      data = _data(body);
-      url = _firstUrl(data['url']);
-    }
     if (url.isEmpty) {
       url = _firstUrl(data['backup_url']);
     }
@@ -366,23 +357,60 @@ class KugouDirectSongClient implements DirectSongClient {
       url = _firstUrl(data['backupUrl']);
     }
     if (url.isEmpty) {
+      if (_needsVip(body, data)) {
+        throw const MeloException(
+          'VIP_REQUIRED',
+          '该歌曲需要酷狗会员或购买后才能播放',
+        );
+      }
       throw const MeloException('NO_PLAYABLE_URL', '该歌曲暂无可播放地址');
+    }
+    // 部分账号即使请求 IsFreePart=0 也可能拿到试听片段，不能当作完整歌曲。
+    if (_isTrialUrl(url)) {
+      throw const MeloException(
+        'VIP_REQUIRED',
+        '该歌曲需要酷狗会员或购买后才能播放',
+      );
     }
 
     final extension = data['extName']?.toString() ?? '';
     return PlaybackSource(
-      url: url.replaceFirst('http://', 'https://'),
+      url: url,
       quality: quality.param,
       format: extension.startsWith('.')
           ? extension.substring(1)
           : (extension.isEmpty ? quality.format : extension),
-      bitrate: _asInt(data['bitrate']),
+      bitrate: _asInt(data['bitRate']),
       size: _asInt(data['fileSize']),
       headers: const {
         'User-Agent': KugouCrypto.userAgent,
         'Referer': 'https://www.kugou.com/',
       },
     );
+  }
+
+  static bool _needsVip(
+    Map<String, dynamic> body,
+    Map<String, dynamic> data,
+  ) {
+    final status = _asInt(body['status']);
+    final failProcess = data['fail_process'];
+    final failItems = failProcess is List
+        ? failProcess.map((item) => '$item').toList()
+        : const <String>[];
+    final payType = _asInt(data['pay_type']);
+    final hasPrivStatus = data.containsKey('priv_status');
+    return status == 2 ||
+        (hasPrivStatus && _asInt(data['priv_status']) == 0) ||
+        payType > 0 ||
+        failItems.any(
+          (item) => item == 'pkg' || item == 'buy' || item == 'vip',
+        );
+  }
+
+  static bool _isTrialUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('/p_0_') && !lower.contains('/full/');
   }
 
   static Map<String, dynamic> _data(Map<String, dynamic> body) {

@@ -668,29 +668,34 @@ class PlayerController extends Notifier<PlayerState> {
         ? PlaybackQuality.standard
         : ref.read(playbackQualityProvider);
     final audioCache = ref.read(audioCacheRepositoryProvider);
+    // 酷狗 CDN 的响应头与分段行为会让本地缓存代理无法稳定起播，先直接
+    // 走 CDN；其它平台继续使用边播边存。
+    final useCache = entry.platform != SearchPlatform.kugou;
 
     // 1. 精确命中缓存：直接读本地文件，不访问网络。
     CachedAudio? cached;
-    try {
-      cached = await audioCache.find(
-        platform: entry.platform.serverKey,
-        songId: _cacheSongId(entry.song),
-        quality: requestedQuality.name,
-      );
-    } catch (error, stackTrace) {
-      appLogger.e('查询音频缓存失败', error: error, stackTrace: stackTrace);
-    }
-    if (token != _playToken) {
-      return false;
-    }
-    if (cached != null) {
-      final quality = await _playCached(entry, cached);
+    if (useCache) {
+      try {
+        cached = await audioCache.find(
+          platform: entry.platform.serverKey,
+          songId: _cacheSongId(entry.song),
+          quality: requestedQuality.name,
+        );
+      } catch (error, stackTrace) {
+        appLogger.e('查询音频缓存失败', error: error, stackTrace: stackTrace);
+      }
       if (token != _playToken) {
         return false;
       }
-      if (quality != null) {
-        _commitStart(entry, quality, requestedQuality, commit);
-        return true;
+      if (cached != null) {
+        final quality = await _playCached(entry, cached);
+        if (token != _playToken) {
+          return false;
+        }
+        if (quality != null) {
+          _commitStart(entry, quality, requestedQuality, commit);
+          return true;
+        }
       }
     }
 
@@ -711,16 +716,18 @@ class PlayerController extends Notifier<PlayerState> {
           requestedQuality;
 
       File? cacheFile;
-      try {
-        cacheFile = await audioCache.fileFor(
-          platform: entry.platform.serverKey,
-          songId: _cacheSongId(entry.song),
-          quality: resolvedQuality.name,
-          format: info.format,
-          url: info.url,
-        );
-      } catch (error, stackTrace) {
-        appLogger.e('准备音频缓存失败', error: error, stackTrace: stackTrace);
+      if (useCache) {
+        try {
+          cacheFile = await audioCache.fileFor(
+            platform: entry.platform.serverKey,
+            songId: _cacheSongId(entry.song),
+            quality: resolvedQuality.name,
+            format: info.format,
+            url: info.url,
+          );
+        } catch (error, stackTrace) {
+          appLogger.e('准备音频缓存失败', error: error, stackTrace: stackTrace);
+        }
       }
       if (token != _playToken) {
         return false;
@@ -731,6 +738,7 @@ class PlayerController extends Notifier<PlayerState> {
         uri: Uri.parse(info.url),
         headers: info.headers,
         cacheFile: cacheFileForPlayback,
+        preferDirect: !useCache,
         onCacheReady: cacheFileForPlayback == null
             ? null
             : () {

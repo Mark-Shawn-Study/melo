@@ -81,40 +81,52 @@ class MeloAudioHandler extends BaseAudioHandler {
     required MediaItem item,
     File? cacheFile,
     void Function()? onCacheReady,
+    bool preferDirect = false,
   }) async {
     await _cancelCacheProgress();
     mediaItem.add(item);
 
-    final AudioSource source;
-    if (cacheFile == null) {
-      source = AudioSource.uri(uri, headers: headers.isEmpty ? null : headers);
-    } else {
-      // just_audio 目前仍将该音源标记为实验 API，但它是实现边播边存的最小方案。
-      // ignore: experimental_member_use
-      final cachingSource = LockCachingAudioSource(
-        uri,
-        headers: headers.isEmpty ? null : headers,
-        cacheFile: cacheFile,
-      );
-      if (onCacheReady != null) {
-        var notified = false;
-        _cacheProgressSubscription = cachingSource.downloadProgressStream
-            .listen(
-              (progress) {
-                if (!notified && progress >= 1) {
-                  notified = true;
-                  onCacheReady();
-                }
-              },
-              onError: (Object error, StackTrace stackTrace) {
-                appLogger.e('音频缓存进度异常', error: error, stackTrace: stackTrace);
-              },
-            );
-      }
-      source = await cachingSource.resolve();
+    final directSource = AudioSource.uri(
+      uri,
+      headers: headers.isEmpty ? null : headers,
+    );
+    if (preferDirect || cacheFile == null) {
+      await _player.setAudioSource(directSource, preload: true);
+      await _beginPlayback();
+      return;
     }
 
-    await _player.setAudioSource(source, preload: true);
+    // just_audio 目前仍将该音源标记为实验 API，但它是实现边播边存的最小方案。
+    // ignore: experimental_member_use
+    final cachingSource = LockCachingAudioSource(
+      uri,
+      headers: headers.isEmpty ? null : headers,
+      cacheFile: cacheFile,
+    );
+    if (onCacheReady != null) {
+      var notified = false;
+      _cacheProgressSubscription = cachingSource.downloadProgressStream.listen(
+        (progress) {
+          if (!notified && progress >= 1) {
+            notified = true;
+            onCacheReady();
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          appLogger.e('音频缓存进度异常', error: error, stackTrace: stackTrace);
+        },
+      );
+    }
+
+    final source = await cachingSource.resolve();
+    try {
+      await _player.setAudioSource(source, preload: true);
+    } catch (error, stackTrace) {
+      // 部分 CDN 的响应头/分段行为会让本地缓存代理无法起播；此时回退到
+      // 直链播放，已下载的缓存文件仍可继续由后台完成登记。
+      appLogger.w('缓存音源加载失败，回退到直链播放', error: error, stackTrace: stackTrace);
+      await _player.setAudioSource(directSource, preload: true);
+    }
     await _beginPlayback();
   }
 

@@ -336,6 +336,14 @@ class _WaveTrackPainter extends CustomPainter {
         canvas.translate(-waveShift, 0);
         canvas.drawPath(path, activePaint);
         canvas.restore();
+
+        // 波形持续左移时，裁剪会在 x=0 切出平直的左端。补一个实心圆头
+        // 覆盖切面，让进度条左端保持与轨道一致的圆头样式。
+        canvas.drawCircle(
+          Offset(tail, halfHeight),
+          cap,
+          Paint()..color = activeColor,
+        );
       }
     }
 
