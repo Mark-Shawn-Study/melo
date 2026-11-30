@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知栏图标通过运行时字符串（audio_service 的 androidNotificationIcon /
+  MediaControl.androidIcon）按名称解析，R8 资源压缩无法识别这些引用，
+  必须显式保留；否则 release 包中图标会被移除，系统在构建通知时抛出
+  IllegalArgumentException: Invalid notification (no valid small icon) 并闪退。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_melo,@drawable/audio_service_*" />

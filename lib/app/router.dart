@@ -1,0 +1,315 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../features/auth/melo_auth_page.dart';
+import '../features/discover/discover_page.dart';
+import '../features/discover/listening_stats_page.dart';
+import '../features/discover/podcast_history_page.dart';
+import '../features/discover/rem_playlist_page.dart';
+import '../features/history/recently_played_page.dart';
+import '../features/library/add_songs_page.dart';
+import '../features/library/data/online_playlist_models.dart';
+import '../features/library/online_playlist_detail_page.dart';
+import '../features/library/playlist_editor_page.dart';
+import '../features/library/library_models.dart';
+import '../features/library/library_page.dart';
+import '../features/library/playlist_detail_page.dart';
+import '../features/player/lyrics_page.dart';
+import '../features/player/player_page.dart';
+import '../features/player/widgets/mini_player_bar.dart';
+import '../features/search/search_page.dart';
+import '../features/settings/accounts_page.dart';
+import '../features/settings/donation_page.dart';
+import '../features/settings/melo_account_page.dart';
+import '../features/settings/settings_article.dart';
+import '../features/settings/settings_article_page.dart';
+import '../features/settings/settings_category.dart';
+import '../features/settings/settings_category_page.dart';
+import '../features/settings/settings_page.dart';
+import '../shared/layout/bottom_chrome.dart';
+import 'page_transitions.dart';
+import 'widgets/floating_navigation_bar.dart';
+
+part 'router.g.dart';
+
+/// 根导航入口：自动更新等全局提示需要在任意页面打开弹层。
+final appNavigatorKey = GlobalKey<NavigatorState>();
+
+@Riverpod(keepAlive: true)
+GoRouter router(Ref ref) {
+  return GoRouter(
+    navigatorKey: appNavigatorKey,
+    initialLocation: '/discover',
+    routes: [
+      StatefulShellRoute(
+        pageBuilder: (context, state, navigationShell) =>
+            _meloPage(state, AppShell(navigationShell: navigationShell)),
+        navigatorContainerBuilder: (context, navigationShell, children) =>
+            MeloBranchContainer(
+              navigationShell: navigationShell,
+              children: children,
+            ),
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/discover',
+                pageBuilder: (context, state) =>
+                    _meloPage(state, const DiscoverPage()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/library',
+                pageBuilder: (context, state) =>
+                    _meloPage(state, const LibraryPage()),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/settings',
+                pageBuilder: (context, state) =>
+                    _meloPage(state, const SettingsPage()),
+              ),
+            ],
+          ),
+        ],
+      ),
+      for (final category in SettingsCategory.values)
+        if (category != SettingsCategory.accounts)
+          GoRoute(
+            path: category.path,
+            pageBuilder: (context, state) =>
+                _meloPage(state, SettingsCategoryPage(category: category)),
+          ),
+      GoRoute(
+        path: SettingsCategory.accounts.path,
+        pageBuilder: (context, state) => _meloPage(state, const AccountsPage()),
+      ),
+      GoRoute(
+        path: '/settings/account',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const MeloAccountPage()),
+      ),
+      GoRoute(
+        path: '/settings/account/auth',
+        pageBuilder: (context, state) => _meloPage(state, const MeloAuthPage()),
+      ),
+      GoRoute(
+        path: '/settings/article/:article',
+        pageBuilder: (context, state) {
+          final article =
+              SettingsArticle.fromName(state.pathParameters['article']) ??
+              SettingsArticle.help;
+          return _meloPage(state, SettingsArticlePage(article: article));
+        },
+      ),
+      GoRoute(
+        path: '/settings/donation',
+        pageBuilder: (context, state) => _meloPage(state, const DonationPage()),
+      ),
+      GoRoute(
+        path: '/search',
+        pageBuilder: (context, state) => _meloPage(state, const SearchPage()),
+      ),
+      GoRoute(
+        path: '/listening-stats',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const ListeningStatsPage()),
+      ),
+      GoRoute(
+        path: '/recently-played',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const RecentlyPlayedPage()),
+      ),
+      GoRoute(
+        path: '/rem',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const RemPlaylistPage()),
+      ),
+      GoRoute(
+        path: '/podcast-history',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const PodcastHistoryPage()),
+      ),
+      GoRoute(
+        path: '/playlists/new',
+        pageBuilder: (context, state) {
+          final extra = state.extra;
+          return _meloPage(
+            state,
+            PlaylistEditorPage.create(
+              initialSong: extra is LibrarySong ? extra : null,
+            ),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/playlists/:id/edit',
+        pageBuilder: (context, state) => _meloPage(
+          state,
+          PlaylistEditorPage.edit(playlistId: state.pathParameters['id']!),
+        ),
+      ),
+      GoRoute(
+        path: '/playlists/:id/add',
+        pageBuilder: (context, state) => _meloPage(
+          state,
+          AddSongsPage(playlistId: state.pathParameters['id']!),
+        ),
+      ),
+      GoRoute(
+        path: '/playlists/:id/add/source/:sourceId',
+        pageBuilder: (context, state) => _meloPage(
+          state,
+          AddSongsSourcePage(
+            playlistId: state.pathParameters['id']!,
+            sourceId: state.pathParameters['sourceId']!,
+          ),
+        ),
+      ),
+      GoRoute(
+        path: '/online-playlists/:platform',
+        pageBuilder: (context, state) {
+          final extra = state.extra;
+          return _meloPage(
+            state,
+            extra is OnlinePlaylist
+                ? OnlinePlaylistDetailPage(playlist: extra)
+                : const OnlinePlaylistUnavailablePage(),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/playlists/:id',
+        pageBuilder: (context, state) => _meloPage(
+          state,
+          PlaylistDetailPage(playlistId: state.pathParameters['id']!),
+        ),
+      ),
+      GoRoute(
+        path: '/player',
+        pageBuilder: (context, state) => CustomTransitionPage<void>(
+          key: state.pageKey,
+          child: const PlayerPage(),
+          transitionDuration: const Duration(milliseconds: 380),
+          reverseTransitionDuration: const Duration(milliseconds: 300),
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.06),
+                end: Offset.zero,
+              ).animate(curved),
+              child: FadeTransition(opacity: curved, child: child),
+            );
+          },
+        ),
+      ),
+      GoRoute(
+        path: '/lyrics',
+        pageBuilder: (context, state) => CustomTransitionPage<void>(
+          key: state.pageKey,
+          // 非不透明路由：歌词页四周的圆角会露出下面的播放页。
+          opaque: false,
+          child: const LyricsPage(),
+          transitionDuration: const Duration(milliseconds: 420),
+          reverseTransitionDuration: const Duration(milliseconds: 320),
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.05),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.94, end: 1).animate(curved),
+                  child: child,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ],
+  );
+}
+
+/// 显式创建 [MaterialPage]，确保页面使用 [PageTransitionsTheme] 中的转场。
+///
+/// go_router 18 的 `builder` 在部分 MaterialApp 组合下会退化成
+/// `NoTransitionPage`，因此统一改用 `pageBuilder` + [MaterialPage]。
+MaterialPage<void> _meloPage(GoRouterState state, Widget child) {
+  return MaterialPage<void>(
+    key: state.pageKey,
+    name: state.name ?? state.path,
+    arguments: <String, String>{
+      ...state.pathParameters,
+      ...state.uri.queryParameters,
+    },
+    restorationId: state.pageKey.value,
+    child: child,
+  );
+}
+
+class AppShell extends StatelessWidget {
+  const AppShell({super.key, required this.navigationShell});
+
+  final StatefulNavigationShell navigationShell;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Stack(
+        children: [
+          Positioned.fill(child: navigationShell),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  BottomChrome.horizontalMargin,
+                  0,
+                  BottomChrome.horizontalMargin,
+                  BottomChrome.bottomMargin,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const MiniPlayerBar(),
+                    const SizedBox(height: BottomChrome.gap),
+                    FloatingNavigationBar(
+                      selectedIndex: navigationShell.currentIndex,
+                      onSelected: (index) => navigationShell.goBranch(
+                        index,
+                        initialLocation: index == navigationShell.currentIndex,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

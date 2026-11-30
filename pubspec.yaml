@@ -1,0 +1,98 @@
+name: melo
+description: "Melo - 多平台聚合在线音乐应用"
+publish_to: 'none'
+version: 1.1.576+576
+
+environment:
+  sdk: ^3.13.5
+  flutter: ">=3.47.7"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # 状态管理
+  flutter_riverpod: ^3.3.2
+
+  # 路由
+  go_router: ^18.1.0
+
+  # 网络
+  dio: ^5.11.1
+  connectivity_plus: ^7.3.1
+
+  # 数据模型与序列化
+  freezed_annotation: ^3.1.0
+  json_annotation: ^4.10.0
+
+  # 酷狗请求签名
+  crypto: ^3.0.7
+
+  # 封面取色与 Material 3 主题色生成
+  material_color_utilities: ^0.13.0
+
+  # 音频播放、后台播放与音频会话
+  just_audio: ^0.10.6
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
+
+  # 本地存储
+  shared_preferences: ^2.5.6
+  flutter_secure_storage: ^11.2.0
+  sqflite: ^2.4.6
+  path: ^1.9.1
+
+  # UI 与工具
+  cached_network_image: ^4.0.4
+  flutter_cache_manager: ^3.4.5
+  flutter_svg: ^2.3.0
+  shimmer: ^4.0.0
+  url_launcher: ^6.3.3
+  logger: ^2.8.0
+  intl: ^0.20.2
+  collection: ^1.19.1
+  package_info_plus: ^10.2.2
+  cupertino_icons: ^2.0.0
+  riverpod_annotation: ^4.0.7
+  # QQ QIMEI 申请（RSA + AES）
+  pointycastle: ^4.0.0
+  characters: ^1.4.1
+  image_picker: ^1.2.4
+  path_provider: ^2.1.6
+  qr_flutter: ^4.1.0
+  webview_flutter: ^4.14.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.10.4
+  freezed: ^4.0.3
+  json_serializable: ^6.12.0
+  riverpod_generator: ^4.0.9
+  sqflite_common_ffi: ^2.4.7
+
+hooks:
+  user_defines:
+    sqlite3:
+      # 测试环境复用操作系统自带的 SQLite，避免构建时从 GitHub 下载二进制。
+      # 移动端的 sqflite 本来就使用系统 SQLite，不受此配置影响。
+      source: system
+      name:
+        windows: winsqlite3
+        default: sqlite3
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/images/
+    - assets/images/contributors/
+    - assets/images/platforms/
+
+  fonts:
+    # 「你的 REM」文字墙使用的手写字体，覆盖中日英三语。
+    - family: Yozai
+      fonts:
+        - asset: assets/fonts/Yozai-Regular.ttf
