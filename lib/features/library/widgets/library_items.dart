@@ -312,7 +312,9 @@ class LibraryCover extends StatelessWidget {
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
-      child: content,
+      // 强制撑满父级给出的空间：父级只给松约束时，Image 会按图片自身
+      // 宽高比定尺寸，导致非 1:1 封面撑不满方形占位区。
+      child: SizedBox.expand(child: content),
     );
   }
 }

@@ -259,11 +259,12 @@ class _MeloAppState extends ConsumerState<MeloApp> with WidgetsBindingObserver {
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
         ),
-        // 纯控制器：启动后静默检查更新，回到前台时按天节流复查。
-        AutoUpdateChecker(
-          navigatorKey: appNavigatorKey,
-          messengerKey: appScaffoldMessengerKey,
-        ),
+        // 纯控制器：启动页结束后再静默检查更新，回到前台时按天节流复查。
+        if (!_showSplash)
+          AutoUpdateChecker(
+            navigatorKey: appNavigatorKey,
+            messengerKey: appScaffoldMessengerKey,
+          ),
         // 纯控制器：把歌词推送到原生桌面歌词浮窗，不渲染界面。
         const DesktopLyricsController(),
       ],

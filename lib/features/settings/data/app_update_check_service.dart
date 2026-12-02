@@ -8,8 +8,9 @@ import 'app_update.dart';
 
 /// 更新检查的统一入口：负责节流、记录与自动提示去重。
 ///
-/// 自动检查在启动后静默执行，每天最多一次；手动检查同样会刷新时间，
-/// 避免用户刚查过又被自动检查重复打扰。
+/// 自动检查在启动页结束后静默执行，成功时每天最多一次；失败时改用较短
+/// 的重试间隔，避免一次网络抖动导致一整天都不再检查。手动检查同样会刷新
+/// 时间，避免用户刚查过又被自动检查重复打扰。
 class AppUpdateCheckService {
   AppUpdateCheckService(this._ref);
 
@@ -17,11 +18,14 @@ class AppUpdateCheckService {
 
   static const autoCheckInterval = Duration(hours: 24);
 
+  /// 检查失败后的重试间隔；离线或服务异常恢复后不必等到第二天。
+  static const failureRetryInterval = Duration(minutes: 30);
+
   static const _lastCheckKey = 'app_update_last_check_v1';
+  static const _lastCheckFailedKey = 'app_update_last_check_failed_v1';
   static const _promptedVersionKey = 'app_update_prompted_version_v1';
 
-  SharedPreferencesAsync get _preferences =>
-      _ref.read(preferencesProvider);
+  SharedPreferencesAsync get _preferences => _ref.read(preferencesProvider);
 
   /// 是否已到下一次自动检查时间。
   Future<bool> isAutoCheckDue() async {
@@ -30,10 +34,12 @@ class AppUpdateCheckService {
       if (last == null) {
         return true;
       }
+      final failed = await _preferences.getBool(_lastCheckFailedKey) ?? false;
+      final interval = failed ? failureRetryInterval : autoCheckInterval;
       final elapsed = DateTime.now().difference(
         DateTime.fromMillisecondsSinceEpoch(last),
       );
-      return elapsed >= autoCheckInterval;
+      return elapsed >= interval;
     } catch (_) {
       return true;
     }
@@ -41,15 +47,18 @@ class AppUpdateCheckService {
 
   /// 查询当前平台的最新版本，并记录本次检查时间。
   ///
-  /// 失败也会记录，避免离线或服务异常时频繁重试；手动检查仍会向用户
-  /// 展示失败提示。
+  /// 无论成功失败都会记录，避免频繁重试；失败时下个检查窗口缩短为
+  /// [failureRetryInterval]，手动检查仍会向用户展示失败提示。
   Future<AppRelease?> fetchLatest() async {
     try {
-      return await _ref
+      final release = await _ref
           .read(appUpdateApiProvider)
           .fetchLatest(Platform.operatingSystem);
-    } finally {
-      await _markChecked();
+      await _markChecked(failed: false);
+      return release;
+    } catch (_) {
+      await _markChecked(failed: true);
+      rethrow;
     }
   }
 
@@ -72,12 +81,13 @@ class AppUpdateCheckService {
     }
   }
 
-  Future<void> _markChecked() async {
+  Future<void> _markChecked({required bool failed}) async {
     try {
       await _preferences.setInt(
         _lastCheckKey,
         DateTime.now().millisecondsSinceEpoch,
       );
+      await _preferences.setBool(_lastCheckFailedKey, failed);
     } catch (_) {
       // 写入失败时下一次仍会检查，可接受。
     }
