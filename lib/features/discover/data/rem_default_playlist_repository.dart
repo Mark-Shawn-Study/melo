@@ -111,6 +111,10 @@ final remDefaultPlaylistRepositoryProvider =
     );
 
 /// 默认歌单随服务端配置更新；应用回到前台时会失效并重新拉取。
+///
+/// 关闭 Riverpod 的自动重试：Dio 已对 GET 的超时与 5xx 重试一次，
+/// 这里再叠加十次指数退避只会让兜底分支长时间停留在加载状态。
 final remDefaultPlaylistProvider = FutureProvider<List<RecommendedTrack>>(
   (ref) => ref.watch(remDefaultPlaylistRepositoryProvider).fetch(),
+  retry: (retryCount, error) => null,
 );

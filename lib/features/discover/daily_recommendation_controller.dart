@@ -47,11 +47,8 @@ final dailyRecommendationProvider = FutureProvider<DailyRecommendation?>((
   if (expectedCount == 0 || fallbackDayKey == todayKey) {
     // 历史不足，或当天已经展示过默认歌单：保持默认内容，
     // 不在同一天中途切换成生成的推荐。
-    try {
-      final fallback = await ref.read(remDefaultPlaylistProvider.future);
-      if (fallback.isEmpty) {
-        return null;
-      }
+    final fallback = await _loadDefaultPlaylist(ref);
+    if (fallback != null && fallback.isNotEmpty) {
       if (fallbackDayKey != todayKey) {
         try {
           await repository.markFallbackUsed(todayKey);
@@ -64,14 +61,16 @@ final dailyRecommendationProvider = FutureProvider<DailyRecommendation?>((
         tracks: fallback,
         isFallback: true,
       );
-    } catch (error, stackTrace) {
-      // 默认歌单只是兜底内容，加载失败时回落到原有的空状态。
-      appLogger.e('加载默认 REM 歌单失败', error: error, stackTrace: stackTrace);
+    }
+
+    if (expectedCount == 0) {
       return null;
     }
+    // 历史已经达标，只是当天沿用的默认歌单暂时不可用：
+    // 继续用本地历史生成，避免有历史却看不到任何推荐。
   }
 
-  final recentDays = await repository.load();
+  final recentDays = await _loadRecentDays(repository);
 
   for (final day in recentDays) {
     if (day.dateKey == todayKey &&
@@ -115,6 +114,32 @@ final dailyRecommendationProvider = FutureProvider<DailyRecommendation?>((
   );
   return recommendation;
 });
+
+/// 加载新用户默认 REM 歌单；失败时返回 null，由调用方决定降级策略。
+Future<List<RecommendedTrack>?> _loadDefaultPlaylist(Ref ref) async {
+  try {
+    return await ref.read(remDefaultPlaylistProvider.future);
+  } catch (error, stackTrace) {
+    // 默认歌单只是兜底内容，加载失败不应阻断当天的本地推荐生成。
+    appLogger.e('加载默认 REM 歌单失败', error: error, stackTrace: stackTrace);
+    return null;
+  }
+}
+
+/// 读取最近几天的推荐结果。
+///
+/// 这份记录只用于抑制连续重复推荐，属于锦上添花的数据；本地缓存损坏或
+/// 类型不兼容时不应阻断当天的推荐生成，否则栏目会一直停在「暂时失联」。
+Future<List<DailyRecommendation>> _loadRecentDays(
+  DailyRecommendationRepository repository,
+) async {
+  try {
+    return await repository.load();
+  } catch (error, stackTrace) {
+    appLogger.e('读取最近每日推荐失败', error: error, stackTrace: stackTrace);
+    return const [];
+  }
+}
 
 /// 应用在前台时静默预生成当天推荐，避免只有打开发现页才开始计算。
 final dailyRecommendationPrewarmProvider = Provider<void>((ref) {
