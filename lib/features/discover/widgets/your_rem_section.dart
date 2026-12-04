@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,7 +20,9 @@ import '../data/rem_default_playlist_repository.dart';
 ///
 /// 每天从收听历史里打捞「曾经喜欢、最近没怎么听」的歌：以一张巨大的
 /// 高清封面作为主角，右下角是取色于该封面的圆形播放按钮。
-/// 点击封面或按钮会从第一首开始播放今天的推荐队列。
+/// 点击封面会从第一首开始播放今天的推荐队列；当播放队列仍来自这一份推荐时，
+/// 按钮会切换为暂停态，点击即可暂停或继续当前播放。跨天或推荐重新生成后，
+/// 旧队列不再被视为本栏目正在播放。
 class YourRemSection extends ConsumerWidget {
   const YourRemSection({super.key});
 
@@ -28,7 +32,19 @@ class YourRemSection extends ConsumerWidget {
     final favorites = ref.watch(favoritesControllerProvider);
     final playlists = ref.watch(playlistsControllerProvider);
     final recommendation = ref.watch(dailyRecommendationProvider);
-    final tracks = recommendation.value?.tracks ?? const <RecommendedTrack>[];
+    final daily = recommendation.value;
+    final tracks = daily?.tracks ?? const <RecommendedTrack>[];
+
+    // 队列归属：只有当前播放队列仍来自这一份推荐时才显示暂停态。
+    // 跨天或推荐重新生成后，旧队列的标识不同，不会再被误认为本栏目正在播放。
+    final playingRem = ref.watch(
+      playerControllerProvider.select(
+        (state) =>
+            state.isPlaying &&
+            daily != null &&
+            state.queueSourceId == daily.playbackSourceId,
+      ),
+    );
 
     final ready = history.loaded && favorites.loaded && playlists.loaded;
     if (!ready || (recommendation.isLoading && tracks.isEmpty)) {
@@ -39,6 +55,8 @@ class YourRemSection extends ConsumerWidget {
     }
 
     final isFallback = recommendation.value?.isFallback ?? false;
+    // tracks 非空意味着 daily 一定存在。
+    final sourceId = daily!.playbackSourceId;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -64,7 +82,9 @@ class YourRemSection extends ConsumerWidget {
           aspectRatio: 1,
           child: _RemHeroCover(
             track: tracks.first,
-            onTap: () => _play(context, ref, tracks, 0),
+            playing: playingRem,
+            onTap: () => _play(context, ref, tracks, 0, sourceId),
+            onPlayPressed: () => _toggleOrPlay(context, ref, tracks, sourceId),
           ),
         ),
         if (isFallback) ...[
@@ -80,6 +100,7 @@ class YourRemSection extends ConsumerWidget {
     WidgetRef ref,
     List<RecommendedTrack> tracks,
     int index,
+    String sourceId,
   ) async {
     final ok = await ref
         .read(playerControllerProvider.notifier)
@@ -90,6 +111,7 @@ class YourRemSection extends ConsumerWidget {
           ],
           startIndex: index,
           sourceName: '你的 REM',
+          sourceId: sourceId,
         );
     if (ok || !context.mounted) {
       return;
@@ -98,6 +120,22 @@ class YourRemSection extends ConsumerWidget {
     final message = ref.read(playerControllerProvider).error ?? '获取播放地址失败';
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 大图播放按钮：当前播放队列仍来自这一份推荐时，按钮负责暂停 / 继续；
+  /// 其它情况（未播放、跨天后的旧队列或播放的是别的歌单）从第一首开始播放。
+  static void _toggleOrPlay(
+    BuildContext context,
+    WidgetRef ref,
+    List<RecommendedTrack> tracks,
+    String sourceId,
+  ) {
+    final player = ref.read(playerControllerProvider);
+    if (player.queueSourceId == sourceId) {
+      unawaited(ref.read(playerControllerProvider.notifier).togglePlay());
+      return;
+    }
+    unawaited(_play(context, ref, tracks, 0, sourceId));
   }
 }
 
@@ -310,10 +348,20 @@ class _RemOpenButton extends StatelessWidget {
 
 /// 巨大封面：主角是推荐队列的第一首，右下角挂一枚取色于该封面的圆形播放按钮。
 class _RemHeroCover extends StatefulWidget {
-  const _RemHeroCover({required this.track, required this.onTap});
+  const _RemHeroCover({
+    required this.track,
+    required this.playing,
+    required this.onTap,
+    required this.onPlayPressed,
+  });
 
   final RecommendedTrack track;
+
+  /// 当前正在播放的歌曲是否属于这张歌单。
+  final bool playing;
+
   final VoidCallback onTap;
+  final VoidCallback onPlayPressed;
 
   @override
   State<_RemHeroCover> createState() => _RemHeroCoverState();
@@ -417,7 +465,8 @@ class _RemHeroCoverState extends State<_RemHeroCover> {
                           scheme: coverTheme.schemeFor(theme.brightness),
                           ringColor: scheme.surface,
                           size: (side * 0.16).clamp(56.0, 78.0).toDouble(),
-                          onPressed: widget.onTap,
+                          playing: widget.playing,
+                          onPressed: widget.onPlayPressed,
                         );
                       },
                     ),
@@ -433,24 +482,28 @@ class _RemHeroCoverState extends State<_RemHeroCover> {
 }
 
 /// 圆形播放按钮，底色来自封面提取出的主题色。
+///
+/// [playing] 为 true 时展示暂停图标，表示当前正在播放这张歌单。
 class _CoverPlayButton extends StatelessWidget {
   const _CoverPlayButton({
     required this.scheme,
     required this.ringColor,
     required this.size,
+    required this.playing,
     this.onPressed,
   });
 
   final ColorScheme scheme;
   final Color ringColor;
   final double size;
+  final bool playing;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: '播放回忆',
+      label: playing ? '暂停播放' : '播放回忆',
       child: DecoratedBox(
         decoration: BoxDecoration(color: ringColor, shape: BoxShape.circle),
         child: Padding(
@@ -465,10 +518,16 @@ class _CoverPlayButton extends StatelessWidget {
               child: SizedBox(
                 width: size,
                 height: size,
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  size: size * 0.58,
-                  color: scheme.onPrimary,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  transitionBuilder: (child, animation) =>
+                      FadeTransition(opacity: animation, child: child),
+                  child: Icon(
+                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    key: ValueKey(playing),
+                    size: size * 0.58,
+                    color: scheme.onPrimary,
+                  ),
                 ),
               ),
             ),

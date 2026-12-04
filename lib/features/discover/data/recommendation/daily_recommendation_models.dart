@@ -68,6 +68,12 @@ class DailyRecommendation {
 
   List<String> get trackKeys => [for (final track in tracks) track.key];
 
+  /// 播放队列的来源标识：日期 + 曲目指纹。
+  ///
+  /// 界面据此判断当前播放队列是否仍来自这一份推荐；跨天或同日重新生成后，
+  /// 旧队列的标识会与展示中的推荐不同，不会继续被当成“正在播放”。
+  String get playbackSourceId => 'rem:$dateKey:${trackKeys.join('|')}';
+
   Map<String, dynamic> toJson() {
     return {
       'generatedAt': generatedAt.toIso8601String(),

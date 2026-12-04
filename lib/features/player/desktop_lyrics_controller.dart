@@ -78,7 +78,11 @@ class _DesktopLyricsControllerState
         if (previous == next) {
           return;
         }
-        _visible = false;
+        if (next) {
+          // 重新开启时强制再显示一次，覆盖此前 show 因缺少权限失败的情况。
+          _visible = false;
+        }
+        // 关闭时保留 _visible，让 _syncOverlay 能真正执行隐藏；否则浮窗会残留。
         _syncOverlay();
       },
     );

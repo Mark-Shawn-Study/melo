@@ -69,7 +69,11 @@ class _RemPlaylistPageState extends ConsumerState<RemPlaylistPage> {
     return sorted;
   }
 
-  Future<void> _play(List<RecommendedTrack> tracks, int index) async {
+  Future<void> _play(
+    List<RecommendedTrack> tracks,
+    int index,
+    String sourceId,
+  ) async {
     if (tracks.isEmpty) {
       return;
     }
@@ -82,6 +86,7 @@ class _RemPlaylistPageState extends ConsumerState<RemPlaylistPage> {
           ],
           startIndex: index.clamp(0, tracks.length - 1),
           sourceName: '你的 REM',
+          sourceId: sourceId,
         );
     if (ok || !mounted) {
       return;
@@ -215,6 +220,8 @@ class _RemPlaylistPageState extends ConsumerState<RemPlaylistPage> {
     final bottomPadding = MediaQuery.paddingOf(context).bottom + 24;
     final generatedAt = daily?.generatedAt ?? DateTime.now();
     final isFallback = daily?.isFallback ?? false;
+    // 播放队列归属标识：首页据此判断当前队列是否仍来自这份推荐。
+    final sourceId = daily?.playbackSourceId ?? '';
     final playingIndex = sortedTracks.indexWhere(
       (track) =>
           librarySongKey((platform: track.platform, song: track.song)) ==
@@ -267,7 +274,7 @@ class _RemPlaylistPageState extends ConsumerState<RemPlaylistPage> {
                               ),
                               songCount: tracks.length,
                               coverUrl: tracks.first.song.coverUrl,
-                              onPlayAll: () => _play(sortedTracks, 0),
+                              onPlayAll: () => _play(sortedTracks, 0, sourceId),
                               action: _buildSortAction(),
                             ),
                           ),
@@ -283,7 +290,7 @@ class _RemPlaylistPageState extends ConsumerState<RemPlaylistPage> {
                             return LibrarySongRow(
                               item: song,
                               isPlaying: librarySongKey(song) == currentKey,
-                              onTap: () => _play(sortedTracks, index),
+                              onTap: () => _play(sortedTracks, index, sourceId),
                             );
                           },
                         ),

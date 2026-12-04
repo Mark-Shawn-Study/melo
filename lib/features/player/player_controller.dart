@@ -37,6 +37,7 @@ class PlayerState {
     this.queue = const [],
     this.queueIndex = -1,
     this.queueSourceName = '',
+    this.queueSourceId = '',
     this.isSwitchingQuality = false,
     this.isDiscovering = false,
   });
@@ -57,6 +58,12 @@ class PlayerState {
 
   /// 队列来源文案，例如「最近播放」「搜索「晴天」」。
   final String queueSourceName;
+
+  /// 队列来源标识，用于精确识别同一份歌单快照（例如「你的 REM」的日期与曲目指纹）。
+  ///
+  /// [queueSourceName] 只用于展示，跨天后同名队列无法区分；界面判断
+  /// 「当前队列是否仍来自这份歌单」时应使用该标识。
+  final String queueSourceId;
 
   /// 是否正在为当前歌曲切换音质。
   final bool isSwitchingQuality;
@@ -90,6 +97,7 @@ class PlayerState {
     List<QueueEntry>? queue,
     int? queueIndex,
     String? queueSourceName,
+    String? queueSourceId,
     bool? isSwitchingQuality,
     bool? isDiscovering,
   }) {
@@ -104,6 +112,7 @@ class PlayerState {
       queue: queue ?? this.queue,
       queueIndex: queueIndex ?? this.queueIndex,
       queueSourceName: queueSourceName ?? this.queueSourceName,
+      queueSourceId: queueSourceId ?? this.queueSourceId,
       isSwitchingQuality: isSwitchingQuality ?? this.isSwitchingQuality,
       isDiscovering: isDiscovering ?? this.isDiscovering,
     );
@@ -302,6 +311,7 @@ class PlayerController extends Notifier<PlayerState> {
     required List<QueueTrack> tracks,
     int startIndex = 0,
     required String sourceName,
+    String sourceId = '',
   }) async {
     if (tracks.isEmpty) {
       return false;
@@ -326,6 +336,7 @@ class PlayerController extends Notifier<PlayerState> {
           queue: entries,
           queueIndex: index,
           queueSourceName: sourceName,
+          queueSourceId: sourceId,
           platform: entry.platform,
           track: entry.song,
           duration: entry.song.duration,
@@ -623,6 +634,7 @@ class PlayerController extends Notifier<PlayerState> {
           queue: [entry],
           queueIndex: 0,
           queueSourceName: '随机推荐',
+          queueSourceId: '',
           platform: entry.platform,
           track: entry.song,
           duration: entry.song.duration,
