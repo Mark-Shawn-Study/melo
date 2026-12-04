@@ -1,7 +1,7 @@
 name: melo
 description: "Melo - 多平台聚合在线音乐应用"
 publish_to: 'none'
-version: 1.1.576+576
+version: 1.1.581+581
 
 environment:
   sdk: ^3.13.5
@@ -72,6 +72,13 @@ dev_dependencies:
   json_serializable: ^6.12.0
   riverpod_generator: ^4.0.9
   sqflite_common_ffi: ^2.4.7
+
+# audio_service 在 Android 13+ 只把自定义控件写进 PlaybackState，不写通知 action，
+# 部分 OEM（OriginOS 等）只按通知 action 渲染媒体控件，按钮会不显示。
+# 因此在仓库内维护一份打了补丁的副本，升级上游版本时需要重新应用补丁。
+dependency_overrides:
+  audio_service:
+    path: packages/audio_service
 
 hooks:
   user_defines:

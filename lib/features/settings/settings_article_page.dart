@@ -265,7 +265,7 @@ class _AboutHeroCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            '基于Flutter构建的在线多平台音乐播放器',
+            '基于Flutter框架构建的在线多平台音乐播放器',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: scheme.onPrimaryContainer.withValues(alpha: 0.78),

@@ -30,7 +30,9 @@ class MiniPlayerBar extends ConsumerWidget {
       playerControllerProvider.select((state) => state.isPlaying),
     );
     final duration = ref.watch(
-      playerControllerProvider.select((state) => state.duration),
+      playerControllerProvider.select(
+        (state) => state.duration ?? state.track?.duration,
+      ),
     );
     // 位置是高频广播，只有进度环消费，不参与整块迷你播放器的重建。
     final position = ref.watch(playerPositionProvider);

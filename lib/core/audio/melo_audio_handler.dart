@@ -64,6 +64,42 @@ class MeloAudioHandler extends BaseAudioHandler {
   Future<void> Function()? onSkipNext;
   Future<void> Function()? onSkipPrevious;
 
+  /// 通知栏点击收藏按钮时由 PlayerController 切换当前曲目的收藏状态。
+  Future<void> Function()? onToggleFavorite;
+
+  /// 当前曲目是否已收藏；决定通知栏心形按钮使用实心还是空心图标。
+  bool _isFavorite = false;
+
+  /// 同步当前曲目的收藏状态；变化后立即刷新通知栏按钮。
+  void setFavorite(bool value) {
+    if (_isFavorite == value) {
+      return;
+    }
+    _isFavorite = value;
+    _broadcastPlaybackState();
+  }
+
+  /// 通知栏的自定义按钮。
+  ///
+  /// 系统媒体控件只有 5 个槽位：前 3 个固定给上一首、播放/暂停、下一首，
+  /// 自定义按钮按添加顺序占用剩下的 2 个槽位，再多出来的不会显示。
+  /// 图标必须是 Android 资源名（不含 `@`），否则槽位会保留但图标为空。
+  static final _favoriteControl = MediaControl.custom(
+    androidIcon: 'drawable/ic_notif_favorite_border',
+    label: '收藏',
+    name: 'favorite',
+  );
+  static final _unfavoriteControl = MediaControl.custom(
+    androidIcon: 'drawable/ic_notif_favorite_filled',
+    label: '取消收藏',
+    name: 'favorite',
+  );
+  static final _closeControl = MediaControl.custom(
+    androidIcon: 'drawable/ic_notif_close',
+    label: '关闭',
+    name: 'close',
+  );
+
   /// 当前播放位置，供迷你播放器展示进度。
   Stream<Duration> get positionStream => _positionController.stream;
 
@@ -316,6 +352,20 @@ class MeloAudioHandler extends BaseAudioHandler {
     await super.stop();
   }
 
+  /// 分发通知栏自定义按钮的点击。
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    if (name == 'favorite') {
+      await onToggleFavorite?.call();
+      return null;
+    }
+    if (name == 'close') {
+      // 停止播放并回到 idle，audio_service 会随之退出前台并移除通知。
+      await stop();
+    }
+    return null;
+  }
+
   void _attachPlayer(AudioPlayer player) {
     _playbackSubscription = player.playbackEventStream.listen(
       (event) {
@@ -412,6 +462,8 @@ class MeloAudioHandler extends BaseAudioHandler {
                 MediaControl.skipToPrevious,
                 if (_player.playing) MediaControl.pause else MediaControl.play,
                 MediaControl.skipToNext,
+                _isFavorite ? _unfavoriteControl : _favoriteControl,
+                _closeControl,
               ]
             : const <MediaControl>[],
         systemActions: showControls

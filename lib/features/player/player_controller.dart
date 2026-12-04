@@ -14,6 +14,7 @@ import '../../core/logging/app_logger.dart';
 import '../../core/network/http_headers.dart';
 import '../../core/network/network_status.dart';
 import '../history/listening_history_controller.dart';
+import '../library/favorites_controller.dart';
 import '../search/data/search_models.dart';
 import '../search/data/search_platform.dart';
 import '../settings/settings_controller.dart';
@@ -170,6 +171,16 @@ class PlayerController extends Notifier<PlayerState> {
     _handler.onSkipPrevious = () async {
       await previous();
     };
+    _handler.onToggleFavorite = () async {
+      final platform = state.platform;
+      final track = state.track;
+      if (platform == null || track == null) {
+        return;
+      }
+      await ref
+          .read(favoritesControllerProvider.notifier)
+          .toggle((platform: platform, song: track));
+    };
 
     _playbackSubscription = _handler.playbackState.listen((playback) {
       if (_disposed) {
@@ -219,6 +230,7 @@ class PlayerController extends Notifier<PlayerState> {
       _disposed = true;
       _handler.onSkipNext = null;
       _handler.onSkipPrevious = null;
+      _handler.onToggleFavorite = null;
       _playbackSubscription?.cancel();
       _positionSubscription?.cancel();
       _durationSubscription?.cancel();
@@ -244,12 +256,28 @@ class PlayerController extends Notifier<PlayerState> {
       (previous, next) => _handler.setFadeInOutEnabled(next),
     );
 
+    // 收藏状态变化时刷新通知栏的心形按钮。
+    ref.listen(favoritesControllerProvider, (previous, next) {
+      _syncFavoriteState();
+    });
+
     final settings = ref.read(settingsControllerProvider);
     _handler.setFadeInOutEnabled(settings.fadeInOutEnabled);
 
     // 「跟随上一次」沿用上次退出时的模式，固定模式则直接覆盖。
     return PlayerState(
       playMode: settings.defaultPlayMode.fixedMode ?? settings.playMode,
+    );
+  }
+
+  /// 把当前曲目的收藏状态同步给音频处理器，用于刷新通知栏心形按钮。
+  void _syncFavoriteState() {
+    final platform = state.platform;
+    final track = state.track;
+    _handler.setFavorite(
+      platform != null &&
+          track != null &&
+          ref.read(favoritesControllerProvider).contains(platform, track.id),
     );
   }
 
@@ -825,6 +853,7 @@ class PlayerController extends Notifier<PlayerState> {
     _activeQuality = quality;
     state = state.copyWith(isLoading: false, isPlaying: true, clearError: true);
     _setPosition(Duration.zero);
+    _syncFavoriteState();
     _recordPlay(entry);
     _applyQualityAfterStart(entry, requested);
   }

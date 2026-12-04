@@ -316,8 +316,8 @@ class _WaveTrackPainter extends CustomPainter {
       );
     }
 
-    // 进度路径：直接画完整波形，用裁剪代替每帧 extractPath + 路径矩阵变换。
-    // 波形几何按振幅缩放，描边保持恒定粗细。
+    // 进度路径：从满振幅波形中截取当前进度段，再按振幅缩放 Y；
+    // 两端保留真实的圆头描边，描边粗细保持恒定。
     if (value > 0 && head > tail + 0.01) {
       if (amplitude <= 0.001) {
         canvas.drawLine(
@@ -327,23 +327,29 @@ class _WaveTrackPainter extends CustomPainter {
         );
       } else {
         final waveShift = wavePhase * _wavelength;
-        final path = amplitude >= 0.999
-            ? pathCache.fullPath(width, halfHeight)
-            : _buildWavePath(width, halfHeight, amplitude);
-        canvas.save();
-        // 裁剪到进度区间，并把波形左移 waveShift；圆头描边留出半宽余量。
-        canvas.clipRect(Rect.fromLTRB(tail - cap, 0, head + cap, size.height));
-        canvas.translate(-waveShift, 0);
-        canvas.drawPath(path, activePaint);
-        canvas.restore();
-
-        // 波形持续左移时，裁剪会在 x=0 切出平直的左端。补一个实心圆头
-        // 覆盖切面，让进度条左端保持与轨道一致的圆头样式。
-        canvas.drawCircle(
-          Offset(tail, halfHeight),
-          cap,
-          Paint()..color = activeColor,
+        final path = pathCache.fullPath(width, halfHeight);
+        // 按路径长度截取 [tail, head] 这一段，而不是裁剪一条平移后的完整波形。
+        // 这样两端都是真正的圆头描边，不会被画布边缘切平。
+        final metric = path.computeMetrics().first;
+        final scale = metric.length / (path.getBounds().width + 1e-6);
+        final startDistance = ((tail + waveShift) * scale).clamp(
+          0.0,
+          metric.length,
         );
+        final endDistance = ((head + waveShift) * scale).clamp(
+          0.0,
+          metric.length,
+        );
+        if (endDistance > startDistance) {
+          final segment = metric.extractPath(startDistance, endDistance);
+          canvas.save();
+          canvas.translate(-waveShift, (1 - amplitude) * halfHeight);
+          if (amplitude < 0.999) {
+            canvas.scale(1, amplitude);
+          }
+          canvas.drawPath(segment, activePaint);
+          canvas.restore();
+        }
       }
     }
 
@@ -364,29 +370,6 @@ class _WaveTrackPainter extends CustomPainter {
       ),
       Paint()..color = thumbColor,
     );
-  }
-
-  /// 构造波浪路径：锚点每隔半个波长，控制点高度按振幅缩放；
-  /// 二次贝塞尔峰值即控制点高度的一半。
-  Path _buildWavePath(double width, double halfHeight, double amplitude) {
-    final path = Path()..moveTo(0, halfHeight);
-    const halfWavelength = _wavelength / 2;
-    var anchorX = halfWavelength;
-    var controlX = halfWavelength / 2;
-    var controlY = (_bandHeight - _strokeWidth) * amplitude;
-    final limit = width + _wavelength * 2;
-    while (anchorX <= limit) {
-      path.quadraticBezierTo(
-        controlX,
-        halfHeight + controlY,
-        anchorX,
-        halfHeight,
-      );
-      anchorX += halfWavelength;
-      controlX += halfWavelength;
-      controlY = -controlY;
-    }
-    return path;
   }
 
   /// 轨道末端的 stop 圆点，随进度接近 100% 收缩至消失。
