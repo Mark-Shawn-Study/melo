@@ -62,6 +62,8 @@ public class AudioService extends MediaBrowserServiceCompat {
     private static final int NOTIFICATION_ID = 1124;
     private static final int REQUEST_CONTENT_INTENT = 1000;
     public static final String NOTIFICATION_CLICK_ACTION = "com.ryanheise.audioservice.NOTIFICATION_CLICK";
+    public static final String NOTIFICATION_PLAY_ACTION = "com.ryanheise.audioservice.NOTIFICATION_PLAY";
+    public static final String NOTIFICATION_PAUSE_ACTION = "com.ryanheise.audioservice.NOTIFICATION_PAUSE";
     public static final String CUSTOM_ACTION_STOP = "com.ryanheise.audioservice.action.STOP";
     public static final String CUSTOM_ACTION_FAST_FORWARD = "com.ryanheise.audioservice.action.FAST_FORWARD";
     public static final String CUSTOM_ACTION_REWIND = "com.ryanheise.audioservice.action.REWIND";
@@ -348,6 +350,20 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     @Override
     public int onStartCommand(final Intent intent, int flags, int startId) {
+        if (intent != null) {
+            // 通知栏的播放/暂停直接调用监听器，不再绕道媒体按键。
+            // 部分 OEM（如 OriginOS）不会把 KEYCODE_MUTE 等旁路按键派发给
+            // MediaSession，导致暂停后点通知栏播放没有任何反应。
+            final String action = intent.getAction();
+            if (NOTIFICATION_PLAY_ACTION.equals(action)) {
+                if (listener != null) listener.onPlay();
+                return START_NOT_STICKY;
+            }
+            if (NOTIFICATION_PAUSE_ACTION.equals(action)) {
+                if (listener != null) listener.onPause();
+                return START_NOT_STICKY;
+            }
+        }
         MediaButtonReceiver.handleIntent(mediaSession, intent);
         return START_NOT_STICKY;
     }
@@ -479,6 +495,18 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     PendingIntent buildMediaButtonPendingIntent(long action) {
+        // 播放/暂停改为直接启动服务，避免依赖系统是否派发旁路按键。
+        if (action == PlaybackStateCompat.ACTION_PLAY || action == PlaybackStateCompat.ACTION_PAUSE) {
+            Intent intent = new Intent(this, AudioService.class);
+            intent.setAction(action == PlaybackStateCompat.ACTION_PLAY
+                    ? NOTIFICATION_PLAY_ACTION
+                    : NOTIFICATION_PAUSE_ACTION);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            return PendingIntent.getService(this, (int) action, intent, flags);
+        }
         int keyCode = toKeyCode(action);
         if (keyCode == KeyEvent.KEYCODE_UNKNOWN)
             return null;

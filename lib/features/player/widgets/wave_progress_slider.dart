@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import '../../../shared/haptics/app_haptics.dart';
 
@@ -46,18 +47,18 @@ class _WaveProgressSliderState extends State<WaveProgressSlider>
     duration: const Duration(milliseconds: 2000),
   );
 
-  /// 振幅过渡：标准曲线放大，加速曲线缩小（M3 MotionTokens）。
-  late final AnimationController _amplitude = AnimationController(
-    vsync: this,
-    duration: _waveInDuration,
+  /// 振幅过渡：与 PixelPlayer / M3 一致，使用无回弹的弹簧，
+  /// 而不是固定时长的曲线；中途反向时会保留速度，过渡更自然。
+  late final AnimationController _amplitude;
+  static final _amplitudeSpring = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 200,
+    ratio: 1,
   );
-  static const _waveInDuration = Duration(milliseconds: 500);
-  static const _waveOutDuration = Duration(milliseconds: 260);
-  static const _amplitudeInCurve = Cubic(0.2, 0.0, 0.0, 1.0);
-  static const _amplitudeOutCurve = Cubic(0.3, 0.0, 0.8, 0.15);
+  static const _thumbCurve = Cubic(0.4, 0.0, 0.2, 1.0);
   late final AnimationController _thumbMorph = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 220),
+    duration: const Duration(milliseconds: 250),
   );
   late final AnimationController _smooth = AnimationController(
     vsync: this,
@@ -79,7 +80,10 @@ class _WaveProgressSliderState extends State<WaveProgressSlider>
     _fromValue = widget.value;
     _toValue = widget.value;
     _smooth.value = 1;
-    _amplitude.value = widget.playing ? 1 : 0;
+    _amplitude = AnimationController.unbounded(
+      vsync: this,
+      value: widget.playing ? 1 : 0,
+    );
     if (widget.playing) {
       _wave.repeat();
     }
@@ -132,15 +136,21 @@ class _WaveProgressSliderState extends State<WaveProgressSlider>
 
   /// 展开/收拢波浪。
   ///
-  /// 手动拖动时收成直线，松手后再展开；两条方向使用不同的时长与曲线，
-  /// 收拢更快，展开稍缓，与 SPICaMusic 的交互节奏一致。
+  /// 手动拖动时收成直线，松手后再展开。与 PixelPlayer 一样使用弹簧过渡：
+  /// 只切换目标值，当前速度会被带入新的模拟，反向拖动时不会突然折断。
   void _animateWave({required bool wavy}) {
-    _amplitude.duration = wavy ? _waveInDuration : _waveOutDuration;
-    if (wavy) {
-      _amplitude.forward();
-    } else {
-      _amplitude.reverse();
+    final target = wavy ? 1.0 : 0.0;
+    if (!_amplitude.isAnimating && (_amplitude.value - target).abs() < 0.001) {
+      return;
     }
+    _amplitude.animateWith(
+      SpringSimulation(
+        _amplitudeSpring,
+        _amplitude.value,
+        target,
+        _amplitude.velocity,
+      ),
+    );
   }
 
   void _begin(double dx) {
@@ -210,17 +220,13 @@ class _WaveProgressSliderState extends State<WaveProgressSlider>
               _smooth,
             ]),
             builder: (context, _) {
-              final amplitudeCurve =
-                  _amplitude.status == AnimationStatus.reverse
-                  ? _amplitudeOutCurve
-                  : _amplitudeInCurve;
               return CustomPaint(
                 size: Size(constraints.maxWidth, _height),
                 painter: _WaveTrackPainter(
                   value: _effectiveValue,
                   wavePhase: _wave.value,
-                  amplitude: amplitudeCurve.transform(_amplitude.value),
-                  thumbMorph: Curves.easeOutCubic.transform(_thumbMorph.value),
+                  amplitude: _amplitude.value.clamp(0.0, 1.0).toDouble(),
+                  thumbMorph: _thumbCurve.transform(_thumbMorph.value),
                   activeColor: widget.activeColor,
                   inactiveColor: widget.inactiveColor,
                   thumbColor: widget.thumbColor,
@@ -316,40 +322,31 @@ class _WaveTrackPainter extends CustomPainter {
       );
     }
 
-    // 进度路径：从满振幅波形中截取当前进度段，再按振幅缩放 Y；
-    // 两端保留真实的圆头描边，描边粗细保持恒定。
+    // 进度路径：从满振幅波形中截取当前进度段。
+    // 振幅直接烘焙进路径几何，而不是缩放画布——缩放画布会让描边一起变细，
+    // 收拢到 0 时线条先消失再以直线闪现。现在描边始终保持 5dp，波峰平滑
+    // 收拢成与暂停态完全一致的直线。
     if (value > 0 && head > tail + 0.01) {
-      if (amplitude <= 0.001) {
-        canvas.drawLine(
-          Offset(tail, halfHeight),
-          Offset(head, halfHeight),
-          activePaint,
-        );
-      } else {
-        final waveShift = wavePhase * _wavelength;
-        final path = pathCache.fullPath(width, halfHeight);
-        // 按路径长度截取 [tail, head] 这一段，而不是裁剪一条平移后的完整波形。
-        // 这样两端都是真正的圆头描边，不会被画布边缘切平。
-        final metric = path.computeMetrics().first;
-        final scale = metric.length / (path.getBounds().width + 1e-6);
-        final startDistance = ((tail + waveShift) * scale).clamp(
-          0.0,
-          metric.length,
-        );
-        final endDistance = ((head + waveShift) * scale).clamp(
-          0.0,
-          metric.length,
-        );
-        if (endDistance > startDistance) {
-          final segment = metric.extractPath(startDistance, endDistance);
-          canvas.save();
-          canvas.translate(-waveShift, (1 - amplitude) * halfHeight);
-          if (amplitude < 0.999) {
-            canvas.scale(1, amplitude);
-          }
-          canvas.drawPath(segment, activePaint);
-          canvas.restore();
-        }
+      final waveShift = wavePhase * _wavelength;
+      final path = pathCache.fullPath(width, halfHeight, amplitude);
+      // 按路径长度截取 [tail, head] 这一段，而不是裁剪一条平移后的完整波形。
+      // 这样两端都是真正的圆头描边，不会被画布边缘切平。
+      final metric = path.computeMetrics().first;
+      final scale = metric.length / (path.getBounds().width + 1e-6);
+      final startDistance = ((tail + waveShift) * scale).clamp(
+        0.0,
+        metric.length,
+      );
+      final endDistance = ((head + waveShift) * scale).clamp(
+        0.0,
+        metric.length,
+      );
+      if (endDistance > startDistance) {
+        final segment = metric.extractPath(startDistance, endDistance);
+        canvas.save();
+        canvas.translate(-waveShift, 0);
+        canvas.drawPath(segment, activePaint);
+        canvas.restore();
       }
     }
 
@@ -404,37 +401,42 @@ class _WaveTrackPainter extends CustomPainter {
   }
 }
 
-/// 满振幅波形路径缓存：宽度不变时直接复用，避免每帧重新构造路径。
+/// 波形路径缓存：宽度与振幅不变时直接复用，避免每帧重新构造路径。
 class _WavePathCache {
   double? _width;
   double? _halfHeight;
+  double? _amplitude;
   Path? _path;
 
-  Path fullPath(double width, double halfHeight) {
+  Path fullPath(double width, double halfHeight, double amplitude) {
     final cached = _path;
-    if (cached != null && _width == width && _halfHeight == halfHeight) {
+    if (cached != null &&
+        _width == width &&
+        _halfHeight == halfHeight &&
+        _amplitude == amplitude) {
       return cached;
     }
     final path = Path()..moveTo(0, halfHeight);
     const halfWavelength = _WaveTrackPainter._wavelength / 2;
     var anchorX = halfWavelength;
     var controlX = halfWavelength / 2;
-    var controlY =
+    var controlOffset =
         _WaveTrackPainter._bandHeight - _WaveTrackPainter._strokeWidth;
     final limit = width + _WaveTrackPainter._wavelength * 2;
     while (anchorX <= limit) {
       path.quadraticBezierTo(
         controlX,
-        halfHeight + controlY,
+        halfHeight + controlOffset * amplitude,
         anchorX,
         halfHeight,
       );
       anchorX += halfWavelength;
       controlX += halfWavelength;
-      controlY = -controlY;
+      controlOffset = -controlOffset;
     }
     _width = width;
     _halfHeight = halfHeight;
+    _amplitude = amplitude;
     _path = path;
     return path;
   }
