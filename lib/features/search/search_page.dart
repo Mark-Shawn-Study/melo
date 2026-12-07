@@ -576,7 +576,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final scheme = Theme.of(context).colorScheme;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        8,
+        14,
+        MediaQuery.paddingOf(context).bottom + 32,
+      ),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
         if (_suggestLoading)
@@ -642,7 +647,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        8,
+        14,
+        MediaQuery.paddingOf(context).bottom + 32,
+      ),
       children: [
         if (historyKeywords.isNotEmpty) ...[
           _buildHistorySection(historyKeywords),
@@ -801,7 +811,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
     return ListView.builder(
       controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        8,
+        14,
+        MediaQuery.paddingOf(context).bottom + 32,
+      ),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       itemCount: _songs.length + 1,
       itemBuilder: (context, index) {

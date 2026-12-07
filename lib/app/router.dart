@@ -58,8 +58,11 @@ GoRouter router(Ref ref) {
             routes: [
               GoRoute(
                 path: '/discover',
-                pageBuilder: (context, state) =>
-                    _meloPage(state, const DiscoverPage()),
+                pageBuilder: (context, state) => _meloPage(
+                  state,
+                  const DiscoverPage(),
+                  withMiniPlayer: false,
+                ),
               ),
             ],
           ),
@@ -67,8 +70,11 @@ GoRouter router(Ref ref) {
             routes: [
               GoRoute(
                 path: '/library',
-                pageBuilder: (context, state) =>
-                    _meloPage(state, const LibraryPage()),
+                pageBuilder: (context, state) => _meloPage(
+                  state,
+                  const LibraryPage(),
+                  withMiniPlayer: false,
+                ),
               ),
             ],
           ),
@@ -76,8 +82,11 @@ GoRouter router(Ref ref) {
             routes: [
               GoRoute(
                 path: '/settings',
-                pageBuilder: (context, state) =>
-                    _meloPage(state, const SettingsPage()),
+                pageBuilder: (context, state) => _meloPage(
+                  state,
+                  const SettingsPage(),
+                  withMiniPlayer: false,
+                ),
               ),
             ],
           ),
@@ -282,11 +291,11 @@ MaterialPage<void> _meloPage(
   );
 }
 
-/// 给二级页面底部挂上迷你播放器。
+/// 给二级页面挂上悬浮迷你播放器。
 ///
-/// 播放器占据页面布局的底部而非悬浮遮挡：页面视口收缩到播放器上方，
-/// 列表滚到底时不会被挡住；系统手势区由播放器外侧的 [SafeArea] 处理，
-/// 因此向内移除底部安全区，避免页面与播放器各留一份间距。
+/// 播放器像 Tab 页一样浮在内容之上，不额外铺底、不占据布局空间；
+/// 页面底部安全区加上播放器高度作为内容内边距下发给页面，
+/// 列表滚到底时仍能完整露出，滚动过程中内容从播放器下方穿过。
 class _PageWithMiniPlayer extends StatelessWidget {
   const _PageWithMiniPlayer({required this.child});
 
@@ -294,31 +303,36 @@ class _PageWithMiniPlayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: Column(
-        children: [
-          Expanded(
-            child: MediaQuery.removePadding(
-              context: context,
-              removeBottom: true,
-              child: child,
+    final media = MediaQuery.of(context);
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: MediaQuery(
+            data: media.copyWith(
+              padding: media.padding.copyWith(
+                bottom:
+                    media.padding.bottom +
+                    BottomChrome.miniPlayerHeight +
+                    BottomChrome.bottomMargin,
+              ),
             ),
+            child: child,
           ),
-          SafeArea(
+        ),
+        Positioned(
+          left: BottomChrome.horizontalMargin,
+          right: BottomChrome.horizontalMargin,
+          bottom: 0,
+          child: SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                BottomChrome.horizontalMargin,
-                BottomChrome.gap,
-                BottomChrome.horizontalMargin,
-                BottomChrome.bottomMargin,
-              ),
+              padding: const EdgeInsets.only(bottom: BottomChrome.bottomMargin),
               child: const MiniPlayerBar(),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
