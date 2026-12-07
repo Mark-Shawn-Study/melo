@@ -43,8 +43,11 @@ GoRouter router(Ref ref) {
     initialLocation: '/discover',
     routes: [
       StatefulShellRoute(
-        pageBuilder: (context, state, navigationShell) =>
-            _meloPage(state, AppShell(navigationShell: navigationShell)),
+        pageBuilder: (context, state, navigationShell) => _meloPage(
+          state,
+          AppShell(navigationShell: navigationShell),
+          withMiniPlayer: false,
+        ),
         navigatorContainerBuilder: (context, navigationShell, children) =>
             MeloBranchContainer(
               navigationShell: navigationShell,
@@ -146,6 +149,7 @@ GoRouter router(Ref ref) {
             PlaylistEditorPage.create(
               initialSong: extra is LibrarySong ? extra : null,
             ),
+            withMiniPlayer: false,
           );
         },
       ),
@@ -154,6 +158,7 @@ GoRouter router(Ref ref) {
         pageBuilder: (context, state) => _meloPage(
           state,
           PlaylistEditorPage.edit(playlistId: state.pathParameters['id']!),
+          withMiniPlayer: false,
         ),
       ),
       GoRoute(
@@ -161,6 +166,7 @@ GoRouter router(Ref ref) {
         pageBuilder: (context, state) => _meloPage(
           state,
           AddSongsPage(playlistId: state.pathParameters['id']!),
+          withMiniPlayer: false,
         ),
       ),
       GoRoute(
@@ -171,6 +177,7 @@ GoRouter router(Ref ref) {
             playlistId: state.pathParameters['id']!,
             sourceId: state.pathParameters['sourceId']!,
           ),
+          withMiniPlayer: false,
         ),
       ),
       GoRoute(
@@ -254,7 +261,15 @@ GoRouter router(Ref ref) {
 ///
 /// go_router 18 的 `builder` 在部分 MaterialApp 组合下会退化成
 /// `NoTransitionPage`，因此统一改用 `pageBuilder` + [MaterialPage]。
-MaterialPage<void> _meloPage(GoRouterState state, Widget child) {
+///
+/// 除底部导航外壳与歌单编辑类页面外，其余页面默认附带常驻迷你播放器
+/// （[withMiniPlayer]），保证在搜索、歌单等二级页面也能一步回到播放页；
+/// 播放页与歌词页使用自定义转场页，不经过这里，因此不会重复出现。
+MaterialPage<void> _meloPage(
+  GoRouterState state,
+  Widget child, {
+  bool withMiniPlayer = true,
+}) {
   return MaterialPage<void>(
     key: state.pageKey,
     name: state.name ?? state.path,
@@ -263,8 +278,49 @@ MaterialPage<void> _meloPage(GoRouterState state, Widget child) {
       ...state.uri.queryParameters,
     },
     restorationId: state.pageKey.value,
-    child: child,
+    child: withMiniPlayer ? _PageWithMiniPlayer(child: child) : child,
   );
+}
+
+/// 给二级页面底部挂上迷你播放器。
+///
+/// 播放器占据页面布局的底部而非悬浮遮挡：页面视口收缩到播放器上方，
+/// 列表滚到底时不会被挡住；系统手势区由播放器外侧的 [SafeArea] 处理，
+/// 因此向内移除底部安全区，避免页面与播放器各留一份间距。
+class _PageWithMiniPlayer extends StatelessWidget {
+  const _PageWithMiniPlayer({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Column(
+        children: [
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeBottom: true,
+              child: child,
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                BottomChrome.horizontalMargin,
+                BottomChrome.gap,
+                BottomChrome.horizontalMargin,
+                BottomChrome.bottomMargin,
+              ),
+              child: const MiniPlayerBar(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class AppShell extends StatelessWidget {

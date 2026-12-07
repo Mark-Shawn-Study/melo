@@ -36,8 +36,10 @@ class AppSettings {
     this.fadeInOutEnabled = false,
     this.allowPlayWithOthers = false,
     this.notificationControlsEnabled = true,
+    this.autoOpenPlayerPage = true,
     this.prefetchNextTrack = true,
     this.miniPlayerCoverRotation = false,
+    this.miniPlayerFavoriteEnabled = false,
     this.lyricsCoverRotation = true,
     this.wifiQuality = PlaybackQuality.standard,
     this.mobileQuality = PlaybackQuality.standard,
@@ -78,11 +80,17 @@ class AppSettings {
   /// 是否在系统通知栏展示播放控制按钮；首次启动时由通知权限结果决定。
   final bool notificationControlsEnabled;
 
+  /// 用户点击歌曲开始播放后，是否自动打开播放页。
+  final bool autoOpenPlayerPage;
+
   /// 是否在 Wi-Fi 下提前换取下一首的直链与歌词；移动网络始终不预取。
   final bool prefetchNextTrack;
 
   /// 迷你播放器封面是否随播放旋转。
   final bool miniPlayerCoverRotation;
+
+  /// 迷你播放器是否在播放按钮左侧显示收藏按钮。
+  final bool miniPlayerFavoriteEnabled;
 
   /// 歌词页顶部封面是否随播放旋转。
   final bool lyricsCoverRotation;
@@ -129,8 +137,10 @@ class AppSettings {
     bool? fadeInOutEnabled,
     bool? allowPlayWithOthers,
     bool? notificationControlsEnabled,
+    bool? autoOpenPlayerPage,
     bool? prefetchNextTrack,
     bool? miniPlayerCoverRotation,
+    bool? miniPlayerFavoriteEnabled,
     bool? lyricsCoverRotation,
     PlaybackQuality? wifiQuality,
     PlaybackQuality? mobileQuality,
@@ -156,9 +166,12 @@ class AppSettings {
       allowPlayWithOthers: allowPlayWithOthers ?? this.allowPlayWithOthers,
       notificationControlsEnabled:
           notificationControlsEnabled ?? this.notificationControlsEnabled,
+      autoOpenPlayerPage: autoOpenPlayerPage ?? this.autoOpenPlayerPage,
       prefetchNextTrack: prefetchNextTrack ?? this.prefetchNextTrack,
       miniPlayerCoverRotation:
           miniPlayerCoverRotation ?? this.miniPlayerCoverRotation,
+      miniPlayerFavoriteEnabled:
+          miniPlayerFavoriteEnabled ?? this.miniPlayerFavoriteEnabled,
       lyricsCoverRotation: lyricsCoverRotation ?? this.lyricsCoverRotation,
       wifiQuality: wifiQuality ?? this.wifiQuality,
       mobileQuality: mobileQuality ?? this.mobileQuality,
@@ -193,8 +206,10 @@ class AppSettings {
       'fadeInOutEnabled': fadeInOutEnabled,
       'allowPlayWithOthers': allowPlayWithOthers,
       'notificationControlsEnabled': notificationControlsEnabled,
+      'autoOpenPlayerPage': autoOpenPlayerPage,
       'prefetchNextTrack': prefetchNextTrack,
       'miniPlayerCoverRotation': miniPlayerCoverRotation,
+      'miniPlayerFavoriteEnabled': miniPlayerFavoriteEnabled,
       'lyricsCoverRotation': lyricsCoverRotation,
       'wifiQuality': wifiQuality.name,
       'mobileQuality': mobileQuality.name,
@@ -258,9 +273,14 @@ class AppSettings {
         json['notificationControlsEnabled'],
         fallback: true,
       ),
+      autoOpenPlayerPage: _boolOr(json['autoOpenPlayerPage'], fallback: true),
       prefetchNextTrack: _boolOr(json['prefetchNextTrack'], fallback: true),
       miniPlayerCoverRotation: _boolOr(
         json['miniPlayerCoverRotation'],
+        fallback: false,
+      ),
+      miniPlayerFavoriteEnabled: _boolOr(
+        json['miniPlayerFavoriteEnabled'],
         fallback: false,
       ),
       lyricsCoverRotation: _boolOr(json['lyricsCoverRotation'], fallback: true),

@@ -90,6 +90,13 @@ class SettingsController extends Notifier<AppSettings> {
     _update(state.copyWith(notificationControlsEnabled: value));
   }
 
+  void setAutoOpenPlayerPage(bool value) {
+    if (state.autoOpenPlayerPage == value) {
+      return;
+    }
+    _update(state.copyWith(autoOpenPlayerPage: value));
+  }
+
   void setPrefetchNextTrack(bool value) {
     if (state.prefetchNextTrack == value) {
       return;
@@ -102,6 +109,13 @@ class SettingsController extends Notifier<AppSettings> {
       return;
     }
     _update(state.copyWith(miniPlayerCoverRotation: value));
+  }
+
+  void setMiniPlayerFavoriteEnabled(bool value) {
+    if (state.miniPlayerFavoriteEnabled == value) {
+      return;
+    }
+    _update(state.copyWith(miniPlayerFavoriteEnabled: value));
   }
 
   void setLyricsCoverRotation(bool value) {

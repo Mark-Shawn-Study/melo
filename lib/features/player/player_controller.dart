@@ -326,7 +326,7 @@ class PlayerController extends Notifier<PlayerState> {
     ];
     final entry = entries[index];
 
-    return _startEntry(
+    final started = await _startEntry(
       entry,
       commit: () {
         _shuffleHistory.clear();
@@ -344,6 +344,10 @@ class PlayerController extends Notifier<PlayerState> {
         );
       },
     );
+    if (started) {
+      ref.read(playerPageOpenRequestProvider.notifier).request();
+    }
+    return started;
   }
 
   /// 进入「随机推荐」的发现新歌模式。
@@ -353,8 +357,8 @@ class PlayerController extends Notifier<PlayerState> {
   Future<bool> playDiscovery({
     required QueueTrack seed,
     required Future<QueueTrack?> Function(Set<String> exclude) fetchNext,
-  }) {
-    return _startDiscoveryTrack(
+  }) async {
+    final started = await _startDiscoveryTrack(
       seed,
       onCommit: () {
         _fetchNextDiscoveryTrack = fetchNext;
@@ -364,6 +368,10 @@ class PlayerController extends Notifier<PlayerState> {
         _shuffleHistory.clear();
       },
     );
+    if (started) {
+      ref.read(playerPageOpenRequestProvider.notifier).request();
+    }
+    return started;
   }
 
   /// 播放队列中的指定项，保留当前队列。
@@ -1240,6 +1248,21 @@ final playerPositionProvider = Provider<ValueNotifier<Duration>>((ref) {
 
 final playerControllerProvider =
     NotifierProvider<PlayerController, PlayerState>(PlayerController.new);
+
+/// 用户主动起播歌曲后的跳转请求。
+///
+/// 自动切歌、通知栏控制与队列内切歌不会递增；是否真正打开播放页
+/// 由「播放歌曲时进入播放页」设置决定。
+final playerPageOpenRequestProvider =
+    NotifierProvider<PlayerPageOpenRequest, int>(PlayerPageOpenRequest.new);
+
+class PlayerPageOpenRequest extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  /// 递增一次，通知界面层按设置打开播放页。
+  void request() => state++;
+}
 
 /// 一轮播放的统计上下文，在切歌或播完时结算。
 class _PlaybackSession {

@@ -18,6 +18,7 @@ import '../features/discover/data/rem_default_playlist_repository.dart';
 import '../features/discover/listening_stats_controller.dart';
 import '../features/player/desktop_lyrics_controller.dart';
 import '../features/settings/settings_controller.dart';
+import 'auto_open_player_controller.dart';
 import 'auto_update_checker.dart';
 import 'cover_theme_controller.dart';
 import 'launch_splash.dart';
@@ -267,6 +268,8 @@ class _MeloAppState extends ConsumerState<MeloApp> with WidgetsBindingObserver {
           ),
         // 纯控制器：把歌词推送到原生桌面歌词浮窗，不渲染界面。
         const DesktopLyricsController(),
+        // 纯控制器：按设置决定用户起播歌曲后是否自动打开播放页。
+        const AutoOpenPlayerController(),
       ],
     );
   }

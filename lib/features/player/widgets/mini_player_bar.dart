@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/network/http_headers.dart';
 import '../../../shared/m3e/wavy_circular_progress_indicator.dart';
+import '../../library/favorites_controller.dart';
 import '../../settings/settings_controller.dart';
 import '../player_controller.dart';
 
@@ -20,6 +23,9 @@ class MiniPlayerBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final platform = ref.watch(
+      playerControllerProvider.select((state) => state.platform),
+    );
     final track = ref.watch(
       playerControllerProvider.select((state) => state.track),
     );
@@ -40,6 +46,19 @@ class MiniPlayerBar extends ConsumerWidget {
     final coverRotationEnabled = ref.watch(
       settingsControllerProvider.select(
         (settings) => settings.miniPlayerCoverRotation,
+      ),
+    );
+    final favoriteEnabled = ref.watch(
+      settingsControllerProvider.select(
+        (settings) => settings.miniPlayerFavoriteEnabled,
+      ),
+    );
+    final isFavorite = ref.watch(
+      favoritesControllerProvider.select(
+        (state) =>
+            platform != null &&
+            track != null &&
+            state.contains(platform, track.id),
       ),
     );
 
@@ -89,6 +108,20 @@ class MiniPlayerBar extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (favoriteEnabled && platform != null && track != null) ...[
+                  _FavoriteButton(
+                    favorited: isFavorite,
+                    onPressed: () {
+                      unawaited(
+                        ref.read(favoritesControllerProvider.notifier).toggle((
+                          platform: platform,
+                          song: track,
+                        )),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 _PlayButton(
                   loading: isLoading,
                   playing: isPlaying,
@@ -272,6 +305,36 @@ class _EmptyCover extends StatelessWidget {
         Icons.music_note_rounded,
         size: 20,
         color: scheme.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
+/// 迷你播放器里的收藏按钮：图标随当前歌曲的收藏状态切换。
+class _FavoriteButton extends StatelessWidget {
+  const _FavoriteButton({required this.favorited, required this.onPressed});
+
+  final bool favorited;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return IconButton(
+      onPressed: onPressed,
+      tooltip: favorited ? '取消收藏' : '收藏',
+      style: IconButton.styleFrom(
+        foregroundColor: favorited
+            ? scheme.primary
+            : scheme.onPrimaryContainer.withValues(alpha: 0.72),
+        minimumSize: const Size(40, 40),
+        fixedSize: const Size(40, 40),
+        padding: EdgeInsets.zero,
+      ),
+      icon: Icon(
+        favorited ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+        size: 22,
       ),
     );
   }

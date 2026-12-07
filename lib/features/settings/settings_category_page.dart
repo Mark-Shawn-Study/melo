@@ -386,6 +386,13 @@ class _SettingsCategoryPageState extends ConsumerState<SettingsCategoryPage> {
               onChanged: controller.setAllowPlayWithOthers,
             ),
             SettingsSwitchTile(
+              icon: Icons.open_in_new_rounded,
+              title: '播放歌曲时进入播放页',
+              subtitle: '点击歌曲开始播放后自动打开播放页；关闭后停留在当前页面',
+              value: settings.autoOpenPlayerPage,
+              onChanged: controller.setAutoOpenPlayerPage,
+            ),
+            SettingsSwitchTile(
               icon: Icons.fast_forward_rounded,
               title: 'Wi-Fi 下预加载下一首',
               subtitle: '列表循环时，快播完提前换取下一首的播放地址与歌词，切歌更快；移动网络不预取',
@@ -435,6 +442,18 @@ class _SettingsCategoryPageState extends ConsumerState<SettingsCategoryPage> {
               options: PlaybackQuality.values,
               labelOf: (quality) => quality.label,
               onChanged: controller.setMobileQuality,
+            ),
+          ],
+        ),
+        SettingsSection(
+          title: '迷你播放器',
+          children: [
+            SettingsSwitchTile(
+              icon: Icons.favorite_border_rounded,
+              title: '收藏按钮',
+              subtitle: '在迷你播放器的播放按钮左侧显示收藏按钮，可直接收藏当前歌曲',
+              value: settings.miniPlayerFavoriteEnabled,
+              onChanged: controller.setMiniPlayerFavoriteEnabled,
             ),
           ],
         ),
