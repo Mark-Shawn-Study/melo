@@ -142,9 +142,7 @@ class _SettingsCategoryPageState extends ConsumerState<SettingsCategoryPage> {
     }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('未获得通知权限，通知栏播放控件已关闭')),
-      );
+      ..showSnackBar(const SnackBar(content: Text('未获得通知权限，通知栏播放控件已关闭')));
   }
 
   /// 桌面歌词开启前先确认悬浮窗权限。
@@ -674,11 +672,7 @@ class _SettingsCategoryPageState extends ConsumerState<SettingsCategoryPage> {
             title: '开源许可',
             subtitle: '了解 Melo 背后的开源支持',
             showChevron: true,
-            onTap: () => showLicensePage(
-              context: context,
-              applicationName: 'Melo',
-              applicationVersion: version,
-            ),
+            onTap: () => context.push('/settings/licenses'),
           ),
           _articleTile(SettingsArticle.thanks),
         ],

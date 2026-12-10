@@ -49,7 +49,10 @@ class SettingsArticlePage extends ConsumerWidget {
                     const SizedBox(height: 10),
                   ],
                   for (final section in article.sections) ...[
-                    _ArticleCard(section: section),
+                    if (section.contributors.isNotEmpty)
+                      _ContributorSection(section: section)
+                    else
+                      _ArticleCard(section: section),
                     const SizedBox(height: 10),
                   ],
                   if (article == SettingsArticle.feedback) ...[
@@ -125,84 +128,166 @@ class _ArticleCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
           ],
-          if (section.contributors.isNotEmpty)
-            _ContributorList(contributors: section.contributors)
-          else
-            SelectableText(
-              section.body,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.65,
-              ),
+          SelectableText(
+            section.body,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.65,
             ),
+          ),
         ],
       ),
     );
   }
 }
 
-/// 鸣谢名单：头像 + 名称 + 贡献描述。
-class _ContributorList extends StatelessWidget {
-  const _ContributorList({required this.contributors});
+/// 鸣谢名单：独立的分组卡片列表，沿用 PixelPlayer 的贡献者样式。
+class _ContributorSection extends StatelessWidget {
+  const _ContributorSection({required this.section});
 
-  final List<SettingsContributor> contributors;
+  final SettingsArticleSection section;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final contributors = section.contributors;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 12),
+          child: Text(
+            section.title,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        for (var index = 0; index < contributors.length; index++) ...[
+          if (index > 0) const SizedBox(height: 3),
+          _ContributorCard(
+            contributor: contributors[index],
+            borderRadius: _contributorShapeAt(index, contributors.length),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 相邻卡片的首尾保留 22 圆角、中间收窄到 8，配合 3dp 缝隙形成整组观感。
+BorderRadius _contributorShapeAt(int index, int total) {
+  if (total <= 1) {
+    return BorderRadius.circular(22);
+  }
+  if (index == 0) {
+    return const BorderRadius.only(
+      topLeft: Radius.circular(22),
+      topRight: Radius.circular(22),
+      bottomLeft: Radius.circular(8),
+      bottomRight: Radius.circular(8),
+    );
+  }
+  if (index == total - 1) {
+    return const BorderRadius.only(
+      topLeft: Radius.circular(8),
+      topRight: Radius.circular(8),
+      bottomLeft: Radius.circular(22),
+      bottomRight: Radius.circular(22),
+    );
+  }
+  return BorderRadius.circular(8);
+}
+
+/// 单个贡献者：圆形头像 + 名称 + 贡献描述。
+class _ContributorCard extends StatelessWidget {
+  const _ContributorCard({
+    required this.contributor,
+    required this.borderRadius,
+  });
+
+  final SettingsContributor contributor;
+  final BorderRadius borderRadius;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return Column(
-      children: [
-        for (var index = 0; index < contributors.length; index++) ...[
-          if (index > 0) const SizedBox(height: 14),
-          Row(
-            children: [
-              ClipOval(
-                child: Image.asset(
-                  contributors[index].avatarAssetPath,
-                  width: 48,
-                  height: 48,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    width: 48,
-                    height: 48,
-                    color: scheme.surfaceContainerHighest,
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.person_rounded,
-                      size: 24,
-                      color: scheme.onSurfaceVariant,
-                    ),
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        borderRadius: borderRadius,
+      ),
+      child: Row(
+        children: [
+          _ContributorAvatar(contributor: contributor),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '@${contributor.name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      contributors[index].name,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      contributors[index].role,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+                const SizedBox(height: 2),
+                Text(
+                  contributor.role,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
-      ],
+      ),
+    );
+  }
+}
+
+class _ContributorAvatar extends StatelessWidget {
+  const _ContributorAvatar({required this.contributor});
+
+  final SettingsContributor contributor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final name = contributor.name.trim();
+    final initial = name.isEmpty ? '?' : name.substring(0, 1).toUpperCase();
+
+    return Container(
+      width: 48,
+      height: 48,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(shape: BoxShape.circle),
+      child: Image.asset(
+        contributor.avatarAssetPath,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) => ColoredBox(
+          color: scheme.surfaceContainerHighest,
+          child: Center(
+            child: Text(
+              initial,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

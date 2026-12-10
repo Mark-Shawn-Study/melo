@@ -409,6 +409,11 @@ enum SettingsArticle {
             'assets/images/contributors/zeban_dofit.png',
           ),
           SettingsContributor(
+            '听寒N',
+            '给出了定时关闭功能的建议',
+            'assets/images/contributors/tinghan_n.jpg',
+          ),
+          SettingsContributor(
             'DeepSeek',
             '协助编写了大部分单元测试',
             'assets/images/contributors/deepseek.jpg',

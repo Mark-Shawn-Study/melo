@@ -22,6 +22,7 @@ import '../features/search/search_page.dart';
 import '../features/settings/accounts_page.dart';
 import '../features/settings/donation_page.dart';
 import '../features/settings/melo_account_page.dart';
+import '../features/settings/open_source_licenses_page.dart';
 import '../features/settings/settings_article.dart';
 import '../features/settings/settings_article_page.dart';
 import '../features/settings/settings_category.dart';
@@ -120,6 +121,20 @@ GoRouter router(Ref ref) {
               SettingsArticle.help;
           return _meloPage(state, SettingsArticlePage(article: article));
         },
+      ),
+      GoRoute(
+        path: '/settings/licenses',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const OpenSourceLicensesPage()),
+      ),
+      GoRoute(
+        path: '/settings/licenses/:package',
+        pageBuilder: (context, state) => _meloPage(
+          state,
+          OpenSourceLicenseDetailPage(
+            package: state.pathParameters['package']!,
+          ),
+        ),
       ),
       GoRoute(
         path: '/settings/donation',
