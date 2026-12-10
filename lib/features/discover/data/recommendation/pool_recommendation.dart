@@ -11,6 +11,7 @@ class PoolRecommendation {
     required this.authorName,
     required this.authorUsername,
     required this.note,
+    this.createdAt,
   });
 
   factory PoolRecommendation.fromJson(Map<String, dynamic> json) {
@@ -52,6 +53,7 @@ class PoolRecommendation {
       authorName: (author['displayName'] as String? ?? '').trim(),
       authorUsername: (author['username'] as String? ?? '').trim(),
       note: (json['note'] as String? ?? '').trim(),
+      createdAt: _parseServerTime(json['createdAt']),
     );
   }
 
@@ -62,6 +64,9 @@ class PoolRecommendation {
   final String authorUsername;
   final String note;
 
+  /// 推荐创建时间；「我推的歌」按该时间倒序展示。
+  final DateTime? createdAt;
+
   QueueTrack get track => (platform: platform, song: song);
 
   String get trackKey => '${platform.serverKey}:${song.id}';
@@ -71,4 +76,18 @@ class PoolRecommendation {
     final name = authorName.isNotEmpty ? authorName : authorUsername;
     return name.isEmpty ? '一位 Melo 用户' : name;
   }
+}
+
+/// 解析服务端时间：Go 的 RFC3339Nano 可能带 9 位小数，Dart 最多接受 6 位。
+DateTime? _parseServerTime(Object? value) {
+  if (value is! String || value.isEmpty) {
+    return null;
+  }
+  final match = RegExp(r'^(.*\.)(\d+)(Z|[+-]\d{2}:\d{2})$').firstMatch(value);
+  var normalized = value;
+  if (match != null && match.group(2)!.length > 6) {
+    normalized =
+        '${match.group(1)}${match.group(2)!.substring(0, 6)}${match.group(3)}';
+  }
+  return DateTime.tryParse(normalized)?.toLocal();
 }

@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/network/http_headers.dart';
 import '../../shared/haptics/app_haptics.dart';
 import '../../shared/widgets/cover_art.dart';
+import '../discover/recommendation_status_controller.dart';
 import '../discover/widgets/recommend_to_pool_sheet.dart';
 import '../library/favorites_controller.dart';
 import '../library/widgets/playlist_picker_sheet.dart';
@@ -177,26 +178,67 @@ void _showTip(BuildContext context, String message) {
     );
 }
 
+/// 推荐抽屉打开流程中的重入保护：状态查询与抽屉动画期间忽略重复点击。
+bool _recommendSheetBusy = false;
+
 /// 把当前播放的歌曲推荐到共享歌曲池。
 Future<void> _showRecommendSheet(BuildContext context, WidgetRef ref) async {
-  final player = ref.read(playerControllerProvider);
-  final platform = player.platform;
-  final song = player.track;
-  if (platform == null || song == null) {
+  if (_recommendSheetBusy) {
     return;
   }
-  // 播客不是平台歌曲，不进入共享歌曲池。
-  if (platform == SearchPlatform.podcast) {
-    return;
-  }
+  _recommendSheetBusy = true;
+  try {
+    final player = ref.read(playerControllerProvider);
+    final platform = player.platform;
+    final song = player.track;
+    if (platform == null || song == null) {
+      return;
+    }
+    // 播客不是平台歌曲，不进入共享歌曲池。
+    if (platform == SearchPlatform.podcast) {
+      return;
+    }
 
-  final submitted = await showRecommendToPoolSheet(
-    context,
-    platform: platform,
-    song: song,
-  );
-  if (submitted == true && context.mounted) {
-    _showTip(context, '已推荐到歌曲池');
+    // 状态通常在播放页展示期间已预取；首次打开或预取失败时等待一次，
+    // 让抽屉首帧就按最终状态布局，避免高度跳变。
+    final key = (platform: platform, trackId: song.id);
+    var initialStatus = ref.read(recommendationStatusProvider(key)).value;
+    if (initialStatus == null) {
+      try {
+        initialStatus = await ref.read(
+          recommendationStatusProvider(key).future,
+        );
+      } catch (_) {
+        // 查询失败时交给抽屉内部的兜底检查，不阻塞推荐。
+      }
+      if (!context.mounted) {
+        return;
+      }
+    }
+
+    final result = await showRecommendToPoolSheet(
+      context,
+      platform: platform,
+      song: song,
+      initialStatus: initialStatus,
+    );
+    if (!context.mounted) {
+      return;
+    }
+    if (result != null) {
+      // 推荐或删除后刷新缓存，下次打开抽屉直接展示最新状态。
+      ref.invalidate(recommendationStatusProvider(key));
+    }
+    switch (result) {
+      case RecommendToPoolResult.recommended:
+        _showTip(context, '已推荐到歌曲池');
+      case RecommendToPoolResult.removed:
+        _showTip(context, '已删除推荐');
+      case null:
+        break;
+    }
+  } finally {
+    _recommendSheetBusy = false;
   }
 }
 
@@ -1017,6 +1059,17 @@ class _PlaybackControls extends ConsumerWidget {
             : state.contains(platform, track.id),
       ),
     );
+
+    // 提前预取推荐状态：打开「推荐」抽屉时直接采用已知结果，
+    // 不再先显示「检查中」再切换内容，从而保持抽屉高度稳定。
+    if (!isDiscovering &&
+        platform != null &&
+        track != null &&
+        platform != SearchPlatform.podcast) {
+      ref.watch(
+        recommendationStatusProvider((platform: platform, trackId: track.id)),
+      );
+    }
 
     return Column(
       children: [

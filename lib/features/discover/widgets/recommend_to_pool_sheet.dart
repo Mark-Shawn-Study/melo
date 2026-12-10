@@ -3,33 +3,49 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../core/errors/melo_exception.dart';
 import '../../../core/network/http_headers.dart';
 import '../../../shared/widgets/cover_art.dart';
 import '../../auth/melo_auth_controller.dart';
+import '../../../core/errors/melo_exception.dart';
 import '../../search/data/search_models.dart';
 import '../../search/data/search_platform.dart';
 import '../data/recommendation/pool_recommendation_repository.dart';
 
-/// 打开「推荐到歌曲池」底部表单；提交成功时返回 true。
-Future<bool?> showRecommendToPoolSheet(
+/// 推荐抽屉的关闭结果：成功推荐，或删除了自己的推荐。
+enum RecommendToPoolResult { recommended, removed }
+
+/// 打开「推荐到歌曲池」底部表单；完成推荐或删除时返回对应结果。
+///
+/// [initialStatus] 由调用方提前查询并传入，抽屉首帧即按最终状态布局，
+/// 避免「检查中 → 已推荐」切换时高度跳变。
+Future<RecommendToPoolResult?> showRecommendToPoolSheet(
   BuildContext context, {
   required SearchPlatform platform,
   required SearchSong song,
+  PoolRecommendationStatus? initialStatus,
 }) {
-  return showModalBottomSheet<bool>(
+  return showModalBottomSheet<RecommendToPoolResult>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (context) => _RecommendToPoolSheet(platform: platform, song: song),
+    builder: (context) => _RecommendToPoolSheet(
+      platform: platform,
+      song: song,
+      initialStatus: initialStatus,
+    ),
   );
 }
 
 class _RecommendToPoolSheet extends ConsumerStatefulWidget {
-  const _RecommendToPoolSheet({required this.platform, required this.song});
+  const _RecommendToPoolSheet({
+    required this.platform,
+    required this.song,
+    this.initialStatus,
+  });
 
   final SearchPlatform platform;
   final SearchSong song;
+  final PoolRecommendationStatus? initialStatus;
 
   @override
   ConsumerState<_RecommendToPoolSheet> createState() =>
@@ -39,14 +55,24 @@ class _RecommendToPoolSheet extends ConsumerStatefulWidget {
 class _RecommendToPoolSheetState extends ConsumerState<_RecommendToPoolSheet> {
   bool _submitting = false;
   bool _checking = false;
+  bool _deleting = false;
   bool _alreadyRecommended = false;
   bool _recommendedByMe = false;
+  String? _recommendationId;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    // 歌曲池对同一首歌只保留一条有效推荐，打开表单时先确认是否已被占用。
+    final initial = widget.initialStatus;
+    if (initial != null) {
+      // 调用方已提前查询：首帧直接使用最终结果，保持抽屉高度稳定。
+      _alreadyRecommended = initial.recommended;
+      _recommendedByMe = initial.mine;
+      _recommendationId = initial.id;
+      return;
+    }
+    // 歌曲池对同一首歌只保留一条有效推荐，未预取时打开表单再确认。
     if (ref.read(meloAuthControllerProvider).isSignedIn) {
       _checkStatus();
     }
@@ -68,6 +94,7 @@ class _RecommendToPoolSheetState extends ConsumerState<_RecommendToPoolSheet> {
         _checking = false;
         _alreadyRecommended = status.recommended;
         _recommendedByMe = status.mine;
+        _recommendationId = status.id;
       });
     } catch (_) {
       // 探测失败不阻塞提交，最终由服务端唯一性约束判定。
@@ -98,7 +125,7 @@ class _RecommendToPoolSheetState extends ConsumerState<_RecommendToPoolSheet> {
       if (!mounted) {
         return;
       }
-      Navigator.of(context).pop(true);
+      Navigator.of(context).pop(RecommendToPoolResult.recommended);
     } on MeloException catch (error) {
       if (!mounted) {
         return;
@@ -118,6 +145,40 @@ class _RecommendToPoolSheetState extends ConsumerState<_RecommendToPoolSheet> {
       setState(() {
         _error = '推荐失败，请稍后重试';
         _submitting = false;
+      });
+    }
+  }
+
+  Future<void> _delete() async {
+    final id = _recommendationId;
+    if (_deleting || id == null) {
+      return;
+    }
+    setState(() {
+      _deleting = true;
+      _error = null;
+    });
+    try {
+      await ref.read(poolRecommendationRepositoryProvider).delete(id);
+      if (!mounted) {
+        return;
+      }
+      Navigator.of(context).pop(RecommendToPoolResult.removed);
+    } on MeloException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _deleting = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _deleting = false;
+        _error = '删除失败，请稍后重试';
       });
     }
   }
@@ -167,13 +228,45 @@ class _RecommendToPoolSheetState extends ConsumerState<_RecommendToPoolSheet> {
                 title: '正在确认这首歌是否已被推荐…',
                 loading: true,
               )
-            else if (_alreadyRecommended)
+            else if (_alreadyRecommended) ...[
               _PoolStatusCard(
                 icon: Icons.check_circle_outline_rounded,
                 title: _recommendedByMe ? '你已经推荐过这首歌' : '这首歌已经被其他用户推荐过',
-                subtitle: '同一首歌在歌曲池中只保留一条推荐。',
-              )
-            else ...[
+                subtitle: _recommendedByMe && _recommendationId != null
+                    ? '删除后，这首歌会从共享歌曲池中移除。'
+                    : '同一首歌在歌曲池中只保留一条推荐。',
+              ),
+              if (_recommendedByMe && _recommendationId != null) ...[
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _error!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: _deleting ? null : _delete,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: scheme.error,
+                    side: BorderSide(
+                      color: scheme.error.withValues(alpha: 0.5),
+                    ),
+                    minimumSize: const Size.fromHeight(46),
+                  ),
+                  icon: _deleting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.delete_outline_rounded, size: 18),
+                  label: Text(_deleting ? '正在删除…' : '删除我的推荐'),
+                ),
+              ],
+            ] else ...[
               if (_error != null) ...[
                 const SizedBox(height: 4),
                 Text(

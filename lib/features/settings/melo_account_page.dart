@@ -92,6 +92,21 @@ class _MeloAccountPageState extends ConsumerState<MeloAccountPage> {
                     ),
                   if (account != null)
                     SettingsSection(
+                      title: '我的音乐',
+                      children: [
+                        SettingsTile(
+                          icon: Icons.send_rounded,
+                          title: '我推的歌',
+                          subtitle: '查看并管理你推荐到歌曲池的歌曲',
+                          showChevron: true,
+                          onTap: () => context.push<void>(
+                            '/settings/account/recommendations',
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (account != null)
+                    SettingsSection(
                       title: '登录',
                       children: [
                         SettingsTile(

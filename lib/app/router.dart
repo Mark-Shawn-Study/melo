@@ -5,6 +5,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../features/auth/melo_auth_page.dart';
 import '../features/discover/discover_page.dart';
 import '../features/discover/listening_stats_page.dart';
+import '../features/discover/my_recommendations_page.dart';
 import '../features/discover/podcast_history_page.dart';
 import '../features/discover/rem_playlist_page.dart';
 import '../features/history/recently_played_page.dart';
@@ -112,6 +113,11 @@ GoRouter router(Ref ref) {
       GoRoute(
         path: '/settings/account/auth',
         pageBuilder: (context, state) => _meloPage(state, const MeloAuthPage()),
+      ),
+      GoRoute(
+        path: '/settings/account/recommendations',
+        pageBuilder: (context, state) =>
+            _meloPage(state, const MyRecommendationsPage()),
       ),
       GoRoute(
         path: '/settings/article/:article',

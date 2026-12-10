@@ -1,15 +1,18 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/errors/melo_exception.dart';
 import '../../../../core/network/dio_provider.dart';
 import '../../../../core/config/app_config.dart';
 import '../../../auth/melo_auth_controller.dart';
+import '../../../../core/errors/melo_exception.dart';
 import '../../../search/data/search_models.dart';
 import '../../../search/data/search_platform.dart';
 import 'pool_recommendation.dart';
 
 typedef AccessTokenProvider = Future<String?> Function();
+
+/// 某首歌在共享歌曲池中的推荐状态。
+typedef PoolRecommendationStatus = ({bool recommended, bool mine, String? id});
 
 /// 歌曲池接口：随机取歌与用户推荐。
 class PoolRecommendationRepository {
@@ -50,8 +53,9 @@ class PoolRecommendationRepository {
 
   /// 查询某首歌当前是否已被推荐到歌曲池。
   ///
-  /// 歌曲以「平台 + 曲目 id」标识，池里只保留一条有效推荐。
-  Future<({bool recommended, bool mine})> status({
+  /// 歌曲以「平台 + 曲目 id」标识，池里只保留一条有效推荐；
+  /// [id] 为推荐记录 id，仅当推荐存在时返回，用于删除自己的推荐。
+  Future<PoolRecommendationStatus> status({
     required SearchPlatform platform,
     required String trackId,
   }) async {
@@ -64,9 +68,62 @@ class PoolRecommendationRepository {
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
       final data = response.data;
+      final id = (data?['id'] as String? ?? '').trim();
       return (
         recommended: data?['recommended'] == true,
         mine: data?['mine'] == true,
+        id: id.isEmpty ? null : id,
+      );
+    } on DioException catch (error) {
+      throw _mapError(error);
+    }
+  }
+
+  /// 当前账号发布的推荐，按推荐时间倒序分页。
+  Future<({List<PoolRecommendation> items, String? nextCursor})> mine({
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final token = await _token();
+    final base = AppConfig.meloServerBaseUrl;
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '$base/api/v1/recommendations/mine',
+        queryParameters: {
+          'limit': limit,
+          if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+        },
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      final rawItems = response.data?['items'];
+      if (rawItems is! List) {
+        throw const MeloException('INVALID_RESPONSE', '服务端返回的数据不完整');
+      }
+      final items = <PoolRecommendation>[];
+      for (final raw in rawItems) {
+        if (raw is Map) {
+          items.add(
+            PoolRecommendation.fromJson(Map<String, dynamic>.from(raw)),
+          );
+        }
+      }
+      final nextCursor = (response.data?['nextCursor'] as String? ?? '').trim();
+      return (items: items, nextCursor: nextCursor.isEmpty ? null : nextCursor);
+    } on DioException catch (error) {
+      throw _mapError(error);
+    } on FormatException {
+      throw const MeloException('INVALID_RESPONSE', '服务端返回的数据不完整');
+    }
+  }
+
+  /// 删除自己发布的一条推荐。
+  Future<void> delete(String id) async {
+    final token = await _token();
+    final base = AppConfig.meloServerBaseUrl;
+    try {
+      await _dio.delete<Map<String, dynamic>>(
+        '$base/api/v1/recommendations/${Uri.encodeComponent(id)}',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
     } on DioException catch (error) {
       throw _mapError(error);
