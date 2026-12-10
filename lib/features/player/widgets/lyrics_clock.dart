@@ -1,79 +1,109 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../../core/diagnostics/lyrics_diagnostics.dart';
+
 /// 帧级播放时钟。
 ///
-/// 播放器位置流大约每 200ms 才更新一次，直接用它会得到台阶式的逐字进度。
-/// 这里以最近一次采样为锚点、用 [Stopwatch] 在帧间插值；只有明显跳变
-/// （seek/切歌）才重新锚定，从而得到平滑且不漂移的时间轴。
+/// 位置流约 5Hz，逐字歌词直接用它会得到台阶式进度。这里不做插值，也不做
+/// 偏差猜测：由 [sampler] 在每一帧读取播放器的实时位置，与
+/// applemusic-like-lyrics 要求的「逐帧推送 currentTime」保持一致。
 class LyricsClock extends ValueNotifier<Duration> {
-  LyricsClock({required TickerProvider vsync, Duration initial = Duration.zero})
-    : super(initial) {
+  LyricsClock({
+    required TickerProvider vsync,
+    required this.sampler,
+    Duration initial = Duration.zero,
+  }) : super(initial) {
     _ticker = vsync.createTicker(_onTick);
   }
 
-  late final Ticker _ticker;
-  final _stopwatch = Stopwatch();
+  /// 每帧读取播放器实时位置的采样器。
+  final Duration Function() sampler;
 
-  Duration _anchor = Duration.zero;
+  late final Ticker _ticker;
   Duration? _max;
   var _playing = false;
   var _disposed = false;
+  var _hasTick = false;
+  Duration _lastTickElapsed = Duration.zero;
 
-  /// 超过该偏差视为跳转，需要重新锚定。
-  static const _seekThreshold = Duration(milliseconds: 180);
-
-  /// 用播放器的最新采样校准时钟。
-  void sync(Duration position, {required bool playing, Duration? max}) {
+  /// 同步播放状态与歌词末尾；播放时 Ticker 每帧读取 [sampler]。
+  void sync({required bool playing, Duration? max}) {
     if (_disposed) {
       return;
     }
     _max = max;
 
     if (!playing) {
+      final wasPlaying = _playing;
+      final before = value;
       _playing = false;
-      _stopwatch.stop();
+      _hasTick = false;
       if (_ticker.isActive) {
         _ticker.stop();
       }
-      _anchor = position;
-      _setValue(position);
+      _setValue(sampler());
+      if (wasPlaying) {
+        LyricsDiagnostics.key('clock.pause', {
+          'fromMs': before.inMilliseconds,
+          'toMs': value.inMilliseconds,
+        });
+      }
       return;
-    }
-
-    final predicted = _predict();
-    final drift = (position - predicted).inMilliseconds.abs();
-    if (!_playing || drift > _seekThreshold.inMilliseconds) {
-      _anchor = position;
-      _stopwatch
-        ..reset()
-        ..start();
     }
 
     _playing = true;
     if (!_ticker.isActive) {
+      _hasTick = false;
       _ticker.start();
+      LyricsDiagnostics.key('clock.start', {
+        'valueMs': value.inMilliseconds,
+        'maxMs': _max?.inMilliseconds,
+      });
     }
   }
 
-  Duration _predict() {
-    if (!_playing) {
-      return _anchor;
-    }
-    return _anchor + _stopwatch.elapsed;
-  }
-
-  void _onTick(Duration _) {
+  void _onTick(Duration elapsed) {
     if (_disposed || !_playing) {
       return;
     }
-    var next = _predict();
+    final previous = value;
+    final frameGap = _hasTick ? elapsed - _lastTickElapsed : Duration.zero;
+    _lastTickElapsed = elapsed;
+    _hasTick = true;
+
+    var next = sampler();
     final max = _max;
     if (max != null && next > max) {
       next = max;
       _playing = false;
-      _stopwatch.stop();
       _ticker.stop();
+    }
+
+    final positionDelta = next - previous;
+    final drift = positionDelta - frameGap;
+    if (positionDelta.abs() > const Duration(milliseconds: 300)) {
+      LyricsDiagnostics.key('clock.seek', {
+        'fromMs': previous.inMilliseconds,
+        'toMs': next.inMilliseconds,
+        'deltaMs': positionDelta.inMilliseconds,
+      });
+    } else if (drift.abs() > const Duration(milliseconds: 40)) {
+      LyricsDiagnostics.key('clock.drift', {
+        'fromMs': previous.inMilliseconds,
+        'toMs': next.inMilliseconds,
+        'frameMs': frameGap.inMilliseconds,
+        'driftMs': drift.inMilliseconds,
+      });
+    }
+    if (frameGap > const Duration(milliseconds: 40)) {
+      LyricsDiagnostics.log('frame.gap', {
+        'gapMs': frameGap.inMilliseconds,
+        'posDeltaMs': positionDelta.inMilliseconds,
+        'driftMs': drift.inMilliseconds,
+      });
+    } else if (LyricsDiagnostics.throttle('clock.tick')) {
+      LyricsDiagnostics.log('clock.tick', {'posMs': next.inMilliseconds});
     }
     _setValue(next);
   }
@@ -90,7 +120,6 @@ class LyricsClock extends ValueNotifier<Duration> {
   void dispose() {
     _disposed = true;
     _ticker.dispose();
-    _stopwatch.stop();
     super.dispose();
   }
 }

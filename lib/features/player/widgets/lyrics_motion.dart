@@ -4,33 +4,48 @@ import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../../core/diagnostics/lyrics_diagnostics.dart';
+
 /// 歌词行切换的动效参数，数值对齐 SPICaMusic 的 `LyricUIConstants`。
 abstract final class LyricsMotionSpec {
-  /// 距当前行每远一行，强调度下降的比例。
-  static const emphasisFactor = 0.18;
-
   /// 强调度下限，决定远处行最暗的程度。
-  static const minEmphasis = 0.35;
+  static const minEmphasis = 0.12;
 
-  /// 当前行的放大比例。
-  static const activeScale = 1.08;
+  /// 当前行的缩放比例。
+  ///
+  /// 对齐 Apple Music 的做法：当前行保持原大，远处行轻微缩小，
+  /// 用 3% 的相对差制造层级，而不是把当前行放大 8%。
+  static const activeScale = 1.0;
+
+  /// 非当前行的缩放比例。
+  static const inactiveScale = 0.97;
+
+  /// 激活行遮罩里未唱部分的透明度。
+  ///
+  /// 对齐 applemusic-like-lyrics 的亮度层：当前行未唱约 0.4，非当前行约
+  /// 0.2。激活时会先在整行透明度上补偿这个系数，使未唱部分的表观亮度从
+  /// 非激活行的亮度平滑过渡，而不是先变暗再变亮。
+  static const activeMaskAlpha = 0.4;
 
   /// 远处行的最大模糊半径（逻辑像素）。
   static const maxBlurSigma = 3.5;
 
-  /// 高亮与缩放略晚于位移开始。
-  static const activeScaleDelayMs = 150;
-  static const activeScaleDurationMs = 500;
-  static const inactiveScaleDelayMs = 50;
-  static const inactiveScaleDurationMs = 350;
-  static const activeAlphaDelayMs = 250;
-  static const activeAlphaDurationMs = 250;
-  static const inactiveAlphaDelayMs = 250;
-  static const inactiveAlphaDurationMs = 350;
+  /// 行切换的缩放/透明度过渡。行会提前激活，这里不再需要长延迟。
+  static const activeScaleDelayMs = 0;
+  static const activeScaleDurationMs = 320;
+  static const inactiveScaleDelayMs = 0;
+  static const inactiveScaleDurationMs = 280;
+  static const activeAlphaDelayMs = 0;
+  static const activeAlphaDurationMs = 220;
+  static const inactiveAlphaDelayMs = 0;
+  static const inactiveAlphaDurationMs = 280;
 
   /// 位移时长随相邻行间隔在区间内线性变化。
-  static const lineMoveMinDurationMs = 480;
-  static const lineMoveMaxDurationMs = 750;
+  ///
+  /// 行激活最多提前 600ms，位移需要在第一个词开始前基本落位，
+  /// 因此上限取 520ms。
+  static const lineMoveMinDurationMs = 380;
+  static const lineMoveMaxDurationMs = 520;
   static const lineGapMinMs = 200;
   static const lineGapMaxMs = 750;
 
@@ -44,13 +59,16 @@ abstract final class LyricsMotionSpec {
   /// 透明度曲线。
   static const alphaCurve = Cubic(0.39, 0.575, 0.565, 1);
 
-  /// 按距离计算强调度，越远越淡。
+  /// 按距离计算强调度：当前行 1.0，相邻行约 0.2，逐行衰减到 0.12。
+  ///
+  /// 当前行未唱部分的亮度由遮罩控制（约 0.4），这里只负责整行层级，
+  /// 因此非当前行的系数要明显低于当前行。
   static double emphasisAt(int distance) {
-    final value = 1 - distance * emphasisFactor;
-    if (value < minEmphasis) {
-      return minEmphasis;
+    if (distance <= 0) {
+      return 1;
     }
-    return value > 1 ? 1.0 : value;
+    final value = 0.2 - 0.03 * (distance - 1);
+    return value < minEmphasis ? minEmphasis : value;
   }
 
   /// 由强调度换算模糊半径。
@@ -167,16 +185,22 @@ class LyricsMotion extends ChangeNotifier {
 
   /// 直接落位到静止状态，用于首次定位、换歌与大幅跳转。
   void settle(int lineCount, {int activeIndex = -1}) {
+    LyricsDiagnostics.log('motion.settle', {
+      'lineCount': lineCount,
+      'active': activeIndex,
+    });
     _activeIndex = activeIndex;
     _lines = List.generate(lineCount, (index) {
-      // 尚未定位时把首行当作参照，保证远处行依然是渐暗的。
+      // 尚未定位时没有当前行，所有行都按非当前行处理。
       final distance = index == activeIndex
           ? 0
-          : (activeIndex < 0 ? index : (index - activeIndex).abs());
+          : (activeIndex < 0 ? index + 1 : (index - activeIndex).abs());
       return _LineMotion(
         alpha: _settled(LyricsMotionSpec.emphasisAt(distance)),
         scale: _settled(
-          index == activeIndex ? LyricsMotionSpec.activeScale : 1,
+          index == activeIndex
+              ? LyricsMotionSpec.activeScale
+              : LyricsMotionSpec.inactiveScale,
         ),
         offset: _settled(0),
       );
@@ -200,6 +224,13 @@ class LyricsMotion extends ChangeNotifier {
       return;
     }
 
+    LyricsDiagnostics.log('motion.begin', {
+      'active': activeIndex,
+      'lineCount': lineCount,
+      'scrollDelta': scrollDelta,
+      'moveDurationMs': moveDurationMs,
+    });
+
     final now = _elapsedMs;
     final lines = <_LineMotion>[];
     var end = 0;
@@ -210,7 +241,15 @@ class LyricsMotion extends ChangeNotifier {
       final becomingActive = index == activeIndex;
 
       final alpha = LyricsMotionSpec.emphasisAt(distance);
-      final scale = becomingActive ? LyricsMotionSpec.activeScale : 1.0;
+      final previousAlpha = previous?.alpha.at(now) ?? alpha;
+      // 激活行的未唱部分会被遮罩乘上 activeMaskAlpha；整行透明度的起点
+      // 先除以它，表观亮度就能从非激活状态连续过渡，不会先暗一下。
+      final alphaFrom = becomingActive
+          ? math.min(1.0, previousAlpha / LyricsMotionSpec.activeMaskAlpha)
+          : previousAlpha;
+      final scale = becomingActive
+          ? LyricsMotionSpec.activeScale
+          : LyricsMotionSpec.inactiveScale;
 
       final offset = _Tween(
         from: (previous?.offset.at(now) ?? 0) + scrollDelta,
@@ -224,7 +263,7 @@ class LyricsMotion extends ChangeNotifier {
 
       final line = _LineMotion(
         alpha: _Tween(
-          from: previous?.alpha.at(now) ?? alpha,
+          from: alphaFrom,
           to: alpha,
           delay: becomingActive
               ? LyricsMotionSpec.activeAlphaDelayMs
@@ -297,6 +336,20 @@ class LyricsMotion extends ChangeNotifier {
     if (_elapsedMs >= _endMs) {
       _elapsedMs = _endMs;
       _ticker.stop();
+    }
+    if (_activeIndex >= 0 && LyricsDiagnostics.throttle('motion.tick')) {
+      final previous = _activeIndex > 0 ? _activeIndex - 1 : null;
+      LyricsDiagnostics.log('motion.tick', {
+        'active': _activeIndex,
+        'elapsedMs': _elapsedMs,
+        'endMs': _endMs,
+        'aAlpha': alphaAt(_activeIndex),
+        'aScale': scaleAt(_activeIndex),
+        'aOffset': offsetAt(_activeIndex),
+        'aBlur': blurAt(_activeIndex),
+        if (previous != null) 'pAlpha': alphaAt(previous),
+        if (previous != null) 'pScale': scaleAt(previous),
+      });
     }
     notifyListeners();
   }

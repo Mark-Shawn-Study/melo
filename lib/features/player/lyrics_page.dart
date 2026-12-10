@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -10,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/diagnostics/lyrics_diagnostics.dart';
 import '../../core/network/http_headers.dart';
 import '../../shared/haptics/app_haptics.dart';
 import '../../shared/widgets/circle_icon_button.dart';
@@ -83,6 +83,10 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
   }
 
   void _seekTo(Duration position) {
+    LyricsDiagnostics.key('lyrics.tap', {
+      'targetMs': position.inMilliseconds,
+      'positionMs': ref.read(playerPositionProvider).value.inMilliseconds,
+    });
     ref.read(playerControllerProvider.notifier).seek(position);
   }
 
@@ -209,7 +213,6 @@ class _LyricsColors {
     required this.controlContent,
     required this.accent,
     required this.accentContent,
-    required this.lyricHighlight,
     required this.playPauseContainer,
     required this.playPauseContent,
     required this.syncButtonContainer,
@@ -224,11 +227,6 @@ class _LyricsColors {
       controlContent: scheme.onSurface,
       accent: scheme.primary,
       accentContent: scheme.onPrimary,
-      lyricHighlight: _preferredContrastColor(
-        background: scheme.primaryContainer,
-        preferred: scheme.primary,
-        fallback: scheme.onPrimaryContainer,
-      ),
       playPauseContainer: scheme.tertiaryFixedDim,
       playPauseContent: scheme.onTertiaryFixed,
       syncButtonContainer: scheme.secondaryFixedDim,
@@ -242,38 +240,10 @@ class _LyricsColors {
   final Color controlContent;
   final Color accent;
   final Color accentContent;
-  final Color lyricHighlight;
   final Color playPauseContainer;
   final Color playPauseContent;
   final Color syncButtonContainer;
   final Color syncButtonContent;
-}
-
-/// 在背景上优先使用 [preferred]，对比度不足时回落到 [fallback] 或黑白。
-Color _preferredContrastColor({
-  required Color background,
-  required Color preferred,
-  required Color fallback,
-}) {
-  const minRatio = 4.5;
-  if (_contrastRatio(preferred, background) >= minRatio) {
-    return preferred;
-  }
-  if (_contrastRatio(fallback, background) >= minRatio) {
-    return fallback;
-  }
-  return _contrastRatio(Colors.black, background) >=
-          _contrastRatio(Colors.white, background)
-      ? Colors.black
-      : Colors.white;
-}
-
-double _contrastRatio(Color foreground, Color background) {
-  final foregroundLuminance = foreground.computeLuminance();
-  final backgroundLuminance = background.computeLuminance();
-  final lighter = math.max(foregroundLuminance, backgroundLuminance);
-  final darker = math.min(foregroundLuminance, backgroundLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
 }
 
 class _EmptyLyrics extends StatelessWidget {
@@ -770,6 +740,9 @@ class _LyricsPlaceholder extends StatelessWidget {
 }
 
 /// 逐行歌词：跟随播放位置高亮并自动居中，点击可跳转。
+///
+/// 激活时间比第一个词提前最多 600ms（但不早于上一行最后一个词结束），
+/// 让滚动与缩放先到位，字到才开始扫光；扫光本身由歌词行内的连续前沿绘制。
 class _SyncedLyricsView extends ConsumerStatefulWidget {
   const _SyncedLyricsView({
     required this.lines,
@@ -799,7 +772,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   static const _topPadding = 130.0;
   static const _bottomPadding = 110.0;
 
-  /// 当前行在视口中的位置（略高于正中，与 PixelPlayer 一致）。
+  /// 当前行在视口中的位置（略高于正中）。
   static const _highlightOffset = 32.0;
 
   /// 停止翻阅后延迟恢复模糊，避免松手瞬间画面突然变糊。
@@ -808,6 +781,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   /// 模糊本身的渐变时长：收起略快，恢复更缓。
   static const _blurOutDuration = Duration(milliseconds: 240);
   static const _blurInDuration = Duration(milliseconds: 420);
+
+  /// 行激活相对第一个词的提前量。
+  static const _activationLead = Duration(milliseconds: 600);
 
   final _scroll = ScrollController();
   final _viewportKey = GlobalKey();
@@ -831,6 +807,8 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
 
   /// 只为当前行附近的歌词创建独立图层，避免逐字扫描牵连整页重绘。
   static const _boundaryWindow = 16;
+
+  List<Duration> _activationStarts = const [];
   bool _playing = false;
   Duration? _maxDuration;
   var _currentIndex = -1;
@@ -839,6 +817,23 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   var _blurSuspended = false;
   Timer? _blurTimer;
   var _hasAligned = false;
+
+  /// 当前行索引；单独用 notifier 下发，避免行切换时重建整棵歌词列表。
+  late final ValueNotifier<int> _currentLine;
+
+  static var _buildCount = 0;
+  static var _lastBuildLogMs = 0;
+
+  void _noteBuild() {
+    _buildCount++;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastBuildLogMs < 1000) {
+      return;
+    }
+    LyricsDiagnostics.log('view.build.rate', {'count': _buildCount});
+    _buildCount = 0;
+    _lastBuildLogMs = now;
+  }
 
   /// 译文/罗马音展开期间每帧都会改变行高；这里用绘制期位移把激活行锚在
   /// 动画开始时的视口位置。滚动位置全程不动，因此不会出现滚动抖动。
@@ -850,7 +845,18 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   @override
   void initState() {
     super.initState();
-    _clock = LyricsClock(vsync: this);
+    _activationStarts = _computeActivationStarts(widget.lines);
+    _maxDuration = widget.lines.isEmpty ? null : widget.lines.last.end;
+    _position = ref.read(playerPositionProvider);
+    _clock = LyricsClock(
+      vsync: this,
+      // 逐帧读取播放器真实位置，与 AMLL 的逐帧 currentTime 推送一致。
+      sampler: () => ref.read(playerControllerProvider.notifier).livePosition,
+    );
+    // 先按播放器实时位置落位一次，避免首帧从位置流的旧值开始；
+    // 此时还没有监听器，不会在 initState 里触发 setState。
+    _clock.sync(playing: false, max: _maxDuration);
+    _clock.addListener(_handleClockChanged);
     _motion = LyricsMotion(vsync: this)
       ..settle(widget.lines.length, activeIndex: -1);
     _blurFade = AnimationController(
@@ -863,23 +869,145 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     _motion.addListener(_handleMotionChanged);
     _blurFactor = ValueNotifier<double>(1);
     _blurFade.addListener(_handleBlurFadeChanged);
-    _position = ref.read(playerPositionProvider);
     _position.addListener(_handlePositionChanged);
-    _maxDuration = widget.lines.isEmpty ? null : widget.lines.last.end;
-    _currentIndex = _indexAt(widget.lines, _position.value + widget.syncOffset);
+    _currentIndex = _indexAt(
+      widget.lines,
+      _activationStarts,
+      _clock.value + widget.syncOffset,
+    );
+    _currentLine = ValueNotifier<int>(_currentIndex);
+    _lastIndex = _currentIndex;
+    _motion.settle(widget.lines.length, activeIndex: _currentIndex);
+    if (_currentIndex >= 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _alignTo(_currentIndex);
+        }
+      });
+    }
+    SchedulerBinding.instance.addTimingsCallback(_handleFrameTimings);
+    LyricsDiagnostics.key('view.init', {
+      'lines': widget.lines.length,
+      'clockMs': _clock.value.inMilliseconds,
+      'positionMs': _position.value.inMilliseconds,
+      'index': _currentIndex,
+      'firstLineMs': widget.lines.isEmpty
+          ? null
+          : widget.lines.first.start.inMilliseconds,
+    });
     widget.translationReveal.addListener(_handleRevealTick);
     widget.romanizationReveal.addListener(_handleRevealTick);
   }
 
-  /// 播放位置每来一次只校准时钟；只有行索引变化才触发列表重建。
+  /// 一行的自然结束时间：最后一个词的结束时间，而不是被拉到下一行起点的
+  /// 展示用 end。提前激活只能进入两行之间的空隙，不能吞掉上一行的尾音。
+  static Duration _naturalEnd(LyricLine line) {
+    final words = line.words;
+    if (words != null && words.isNotEmpty) {
+      return words.last.end;
+    }
+    return line.end;
+  }
+
+  /// 计算每行的激活时间：最多提前 600ms，且不早于上一行最后一个词结束。
+  static List<Duration> _computeActivationStarts(List<LyricLine> lines) {
+    final result = <Duration>[];
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final raw = line.start - _activationLead;
+      final safe = index > 0 ? _naturalEnd(lines[index - 1]) : Duration.zero;
+      var activation = raw > safe ? raw : safe;
+      if (activation < Duration.zero) {
+        activation = Duration.zero;
+      }
+      if (activation > line.start) {
+        activation = line.start;
+      }
+      result.add(activation);
+    }
+    return result;
+  }
+
+  /// 播放位置变化时校准时钟；行索引由时钟逐帧推进。
   void _handlePositionChanged() {
-    final position = _position.value;
-    _clock.sync(position, playing: _playing, max: _maxDuration);
-    final index = _indexAt(widget.lines, position + widget.syncOffset);
+    _clock.sync(playing: _playing, max: _maxDuration);
+    LyricsDiagnostics.trace('view.pos', {
+      'positionMs': _position.value.inMilliseconds,
+      'clockMs': _clock.value.inMilliseconds,
+    });
+    _updateCurrentIndex(_clock.value + widget.syncOffset);
+  }
+
+  /// 时钟每帧推进后更新行索引。
+  void _handleClockChanged() {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      return;
+    }
+    _updateCurrentIndex(_clock.value + widget.syncOffset);
+  }
+
+  /// 记录明显超时的帧，区分 UI 构建和 GPU 光栅化。
+  void _handleFrameTimings(List<FrameTiming> timings) {
+    if (!LyricsDiagnostics.active) {
+      return;
+    }
+    for (final timing in timings) {
+      final totalMs = timing.totalSpan.inMilliseconds;
+      if (totalMs < 24) {
+        continue;
+      }
+      LyricsDiagnostics.log('frame.time', {
+        'totalMs': totalMs,
+        'buildMs': timing.buildDuration.inMilliseconds,
+        'rasterMs': timing.rasterDuration.inMilliseconds,
+        'vsyncMs': timing.vsyncOverhead.inMilliseconds,
+      });
+    }
+  }
+
+  void _updateCurrentIndex(Duration position) {
+    final index = _indexAt(widget.lines, _activationStarts, position);
     if (index == _currentIndex) {
       return;
     }
-    setState(() => _currentIndex = index);
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _updateCurrentIndex(_clock.value + widget.syncOffset);
+        }
+      });
+      return;
+    }
+    final line = index >= 0 && index < widget.lines.length
+        ? widget.lines[index]
+        : null;
+    LyricsDiagnostics.log('view.index', {
+      'from': _currentIndex,
+      'to': index,
+      'clockMs': position.inMilliseconds,
+      'syncOffsetMs': widget.syncOffset.inMilliseconds,
+      'rawPosMs': _position.value.inMilliseconds,
+      'lineStartMs': line?.start.inMilliseconds,
+      'lineEndMs': line?.end.inMilliseconds,
+      'text': line?.text,
+    });
+    _currentIndex = index;
+    if (index != _lastIndex) {
+      _lastIndex = index;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        final target = _currentIndex;
+        // 行内 painter 的 active 与行级 alpha/滚动必须同帧切换。
+        // 先切 active、下一帧才启动 motion 会让新行以“激活遮罩 + 非激活
+        // 透明度”画一帧，看起来就是一次颜色闪变。
+        _currentLine.value = target;
+        _alignTo(target);
+      });
+    }
   }
 
   /// 把连续的模糊渐变量量化成少量档位，显著减少远处行的重建次数。
@@ -913,11 +1041,30 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     _lineKeys.clear();
     _lastIndex = -1;
     _hasAligned = false;
-    _currentIndex = _indexAt(widget.lines, _position.value + widget.syncOffset);
+    _activationStarts = _computeActivationStarts(widget.lines);
+    _currentIndex = _indexAt(
+      widget.lines,
+      _activationStarts,
+      _clock.value + widget.syncOffset,
+    );
+    _lastIndex = _currentIndex;
     _maxDuration = widget.lines.isEmpty ? null : widget.lines.last.end;
+    LyricsDiagnostics.key('view.lyrics', {
+      'lines': widget.lines.length,
+      'index': _currentIndex,
+      'clockMs': _clock.value.inMilliseconds,
+    });
     _resetRevealAnchor();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
+      if (!mounted) {
+        return;
+      }
+      // 与行级 motion/滚动同帧切换，避免新歌词第一帧出现 active 与
+      // 行透明度不一致的闪变。
+      _currentLine.value = _currentIndex;
+      if (_currentIndex >= 0) {
+        _alignTo(_currentIndex);
+      } else {
         _motion.settle(widget.lines.length, activeIndex: -1);
       }
     });
@@ -934,19 +1081,26 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     widget.romanizationReveal.removeListener(_handleRevealTick);
     _blurTimer?.cancel();
     _blurFade.dispose();
+    _clock.removeListener(_handleClockChanged);
     _clock.dispose();
+    SchedulerBinding.instance.removeTimingsCallback(_handleFrameTimings);
+    _currentLine.dispose();
     _motion.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  static int _indexAt(List<LyricLine> lines, Duration position) {
+  static int _indexAt(
+    List<LyricLine> lines,
+    List<Duration> activationStarts,
+    Duration position,
+  ) {
     var low = 0;
     var high = lines.length - 1;
     var result = -1;
     while (low <= high) {
       final middle = (low + high) ~/ 2;
-      if (lines[middle].start <= position) {
+      if (activationStarts[middle] <= position) {
         result = middle;
         low = middle + 1;
       } else {
@@ -1021,9 +1175,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     if (index <= 0) {
       return LyricsMotionSpec.lineMoveMaxDurationMs;
     }
-    final gap = (widget.lines[index].start - widget.lines[index - 1].end)
-        .inMilliseconds;
-    return LyricsMotionSpec.moveDurationForGap(gap);
+    final gap =
+        widget.lines[index].start - _naturalEnd(widget.lines[index - 1]);
+    return LyricsMotionSpec.moveDurationForGap(gap.inMilliseconds);
   }
 
   /// 译文/罗马音展开或收起时，所有行的高度都会连续变化。这里只在动画开始时
@@ -1145,6 +1299,14 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     if (!_hasAligned) {
       _hasAligned = true;
       _scroll.jumpTo(offset);
+      LyricsDiagnostics.log('view.align', {
+        'index': index,
+        'first': true,
+        'lineTop': lineTop,
+        'offset': offset,
+        'scrollOffset': _scroll.offset,
+        'clockMs': _clock.value.inMilliseconds,
+      });
       _motion.settle(widget.lines.length, activeIndex: index);
       return;
     }
@@ -1154,10 +1316,28 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     // 绘制期补偿在跳转同时撤掉，视觉位移要把它一并计入。
     final delta = offset - _scroll.offset;
     final visualDelta = delta + revealShift;
+    final moveMs = _moveDurationFor(index);
+    LyricsDiagnostics.log('view.align', {
+      'index': index,
+      'first': false,
+      'lineTop': lineTop,
+      'targetCenter': targetCenter,
+      'offset': offset,
+      'delta': delta,
+      'visualDelta': visualDelta,
+      'moveMs': moveMs,
+      'scrollOffset': _scroll.offset,
+      'clockMs': _clock.value.inMilliseconds,
+    });
     _scroll.jumpTo(offset);
 
     final viewportHeight = _scroll.position.viewportDimension;
     if (visualDelta.abs() > viewportHeight) {
+      LyricsDiagnostics.log('view.align.settle', {
+        'index': index,
+        'visualDelta': visualDelta,
+        'viewportHeight': viewportHeight,
+      });
       _motion.settle(widget.lines.length, activeIndex: index);
       return;
     }
@@ -1166,32 +1346,37 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
       lineCount: widget.lines.length,
       activeIndex: index,
       scrollDelta: visualDelta,
-      moveDurationMs: _moveDurationFor(index),
+      moveDurationMs: moveMs,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    _noteBuild();
     final playing = ref.watch(
       playerControllerProvider.select((state) => state.isPlaying),
     );
     final duration = ref.watch(
       playerControllerProvider.select((state) => state.duration),
     );
+    if (_playing != playing) {
+      LyricsDiagnostics.key('view.playing', {
+        'playing': playing,
+        'clockMs': _clock.value.inMilliseconds,
+        'index': _currentIndex,
+      });
+    }
     _playing = playing;
     _maxDuration =
         duration ?? (widget.lines.isEmpty ? null : widget.lines.last.end);
-    _clock.sync(_position.value, playing: playing, max: _maxDuration);
+    _clock.sync(playing: playing, max: _maxDuration);
 
-    final currentIndex = _currentIndex;
-
-    if (currentIndex != _lastIndex) {
-      _lastIndex = currentIndex;
+    if (!playing) {
+      // 暂停时 Ticker 不推进；帧末补一次行索引校准。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
+        if (mounted) {
+          _updateCurrentIndex(_clock.value + widget.syncOffset);
         }
-        _alignTo(currentIndex);
       });
     }
 
@@ -1236,23 +1421,27 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
                       boundaryWindow: _boundaryWindow,
                       index: index,
                       blurFade: _blurFade,
-                      child: KaraokeLyricLine(
-                        line: widget.lines[index],
-                        clock: _clock,
-                        isActive: index == currentIndex,
-                        fontSize: widget.fontSize,
-                        sungColor: widget.colors.lyricHighlight,
-                        unsungColor: widget.colors.content.withValues(
-                          alpha: index == currentIndex ? 0.5 : 0.4,
+                      child: _ActiveLyricLine(
+                        currentLine: _currentLine,
+                        index: index,
+                        builder: (context, active) => KaraokeLyricLine(
+                          line: widget.lines[index],
+                          clock: _clock,
+                          isActive: active,
+                          fontSize: widget.fontSize,
+                          // 已唱与未唱使用同一颜色，亮度层级交给行级透明度
+                          // 与行内遮罩，避免切行时发生色相跳变。
+                          sungColor: widget.colors.content,
+                          unsungColor: widget.colors.content,
+                          translationSungColor: widget.colors.content
+                              .withValues(alpha: 0.4),
+                          translationUnsungColor: widget.colors.content
+                              .withValues(alpha: 0.4),
+                          onTap: () => widget.onSeek(widget.lines[index].start),
+                          translationReveal: widget.translationReveal,
+                          romanizationReveal: widget.romanizationReveal,
+                          timeOffset: widget.syncOffset,
                         ),
-                        translationSungColor: widget.colors.lyricHighlight
-                            .withValues(alpha: 0.85),
-                        translationUnsungColor: widget.colors.content
-                            .withValues(alpha: 0.35),
-                        onTap: () => widget.onSeek(widget.lines[index].start),
-                        translationReveal: widget.translationReveal,
-                        romanizationReveal: widget.romanizationReveal,
-                        timeOffset: widget.syncOffset,
                       ),
                     ),
                 ],
@@ -1262,6 +1451,261 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
         ),
       ),
     );
+  }
+}
+
+/// 只在自己成为/退出当前行时重建，避免行切换时重建整棵歌词列表。
+class _ActiveLyricLine extends StatefulWidget {
+  const _ActiveLyricLine({
+    required this.currentLine,
+    required this.index,
+    required this.builder,
+  });
+
+  final ValueListenable<int> currentLine;
+  final int index;
+  final Widget Function(BuildContext context, bool active) builder;
+
+  @override
+  State<_ActiveLyricLine> createState() => _ActiveLyricLineState();
+}
+
+class _ActiveLyricLineState extends State<_ActiveLyricLine> {
+  late bool _active = widget.currentLine.value == widget.index;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.currentLine.addListener(_handle);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ActiveLyricLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.currentLine, widget.currentLine)) {
+      oldWidget.currentLine.removeListener(_handle);
+      widget.currentLine.addListener(_handle);
+    }
+    _active = widget.currentLine.value == widget.index;
+  }
+
+  void _handle() {
+    final active = widget.currentLine.value == widget.index;
+    if (active == _active) {
+      return;
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      // 当前正处于构建阶段，随后这次构建会读到新的 _active。
+      _active = active;
+      return;
+    }
+    setState(() => _active = active);
+  }
+
+  @override
+  void dispose() {
+    widget.currentLine.removeListener(_handle);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _active);
+}
+
+/// 单行的行级动效：透明度、缩放、模糊与滚动位移补偿。
+///
+/// 数值全部来自 [LyricsMotion] 的共享时间轴，子组件通过 `child` 缓存，
+/// 过渡期间只有几个轻量包装层被重建。
+class _LyricLineLayer extends StatefulWidget {
+  const _LyricLineLayer({
+    super.key,
+    required this.motion,
+    required this.animation,
+    required this.activeLine,
+    required this.blurFactor,
+    required this.boundaryWindow,
+    required this.index,
+    required this.blurFade,
+    required this.child,
+  });
+
+  final LyricsMotion motion;
+
+  /// 由父级复用同一份合并后的 Listenable，避免每行每帧新建 merge 对象。
+  final Listenable animation;
+
+  /// 当前激活行。变化时只有跨越近/远窗口的行需要重建。
+  final ValueListenable<int> activeLine;
+
+  /// 远处行共享的量化模糊系数，避免每行单独监听连续动画。
+  final ValueListenable<double> blurFactor;
+  final int boundaryWindow;
+  final int index;
+
+  /// 模糊强度系数：手动翻阅时渐变到 0，停止后延迟渐变回 1。
+  final Animation<double> blurFade;
+  final Widget child;
+
+  @override
+  State<_LyricLineLayer> createState() => _LyricLineLayerState();
+}
+
+class _LyricLineLayerState extends State<_LyricLineLayer> {
+  /// 只为当前行附近的歌词逐帧更新，远处行由量化后的模糊系数驱动。
+  ///
+  /// 逐帧模糊需要重新光栅化，窗口越大越容易掉帧；4 行足够覆盖视口内的
+  /// 过渡，更远的行直接用静态的低亮度/模糊。
+  static const _animateWindow = 4;
+
+  /// 按 0.25px 量化并缓存模糊滤镜：
+  /// sigma 每帧都在变，复用相同滤镜可以让图层少做一次重新光栅化。
+  static final _blurFilters = <int, ui.ImageFilter>{};
+  static final _layerWatch = Stopwatch();
+
+  static ui.ImageFilter _blurFilter(double sigma) {
+    final key = (sigma * 4).round().clamp(0, 400);
+    return _blurFilters.putIfAbsent(
+      key,
+      () => ui.ImageFilter.blur(
+        sigmaX: key / 4,
+        sigmaY: key / 4,
+        tileMode: TileMode.decal,
+      ),
+    );
+  }
+
+  late bool _far = _isFar(widget.activeLine.value);
+
+  bool _isFar(int active) {
+    final distance = active < 0 ? widget.index : (widget.index - active).abs();
+    return distance > _animateWindow;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.activeLine.addListener(_handleActive);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LyricLineLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.activeLine, widget.activeLine)) {
+      oldWidget.activeLine.removeListener(_handleActive);
+      widget.activeLine.addListener(_handleActive);
+    }
+    _far = _isFar(widget.activeLine.value);
+  }
+
+  /// 只有跨过近/远边界时才重建；同一区间内的动画由 motion 自己驱动。
+  void _handleActive() {
+    final far = _isFar(widget.activeLine.value);
+    if (far == _far) {
+      return;
+    }
+    setState(() => _far = far);
+  }
+
+  @override
+  void dispose() {
+    widget.activeLine.removeListener(_handleActive);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.activeLine.value;
+    final distance = active < 0 ? widget.index : (widget.index - active).abs();
+
+    if (_far) {
+      final decorated = ValueListenableBuilder<double>(
+        valueListenable: widget.blurFactor,
+        child: widget.child,
+        builder: (context, factor, child) {
+          return _decorate(
+            child!,
+            alpha: LyricsMotionSpec.minEmphasis,
+            scale: LyricsMotionSpec.inactiveScale,
+            offset: 0,
+            blur:
+                LyricsMotionSpec.blurFor(LyricsMotionSpec.minEmphasis) * factor,
+          );
+        },
+      );
+      return distance <= widget.boundaryWindow
+          ? RepaintBoundary(child: decorated)
+          : decorated;
+    }
+
+    // 模糊只跟距离有关，不随过渡进度逐帧变化；否则每一帧都要重新
+    // 光栅化整行的模糊图层。透明度/缩放仍然平滑过渡。
+    final animated = AnimatedBuilder(
+      animation: widget.animation,
+      child: widget.child,
+      builder: (context, child) {
+        _layerWatch
+          ..reset()
+          ..start();
+        final current = widget.activeLine.value;
+        final currentDistance = current < 0
+            ? widget.index
+            : (widget.index - current).abs();
+        final targetBlur = LyricsMotionSpec.blurFor(
+          LyricsMotionSpec.emphasisAt(currentDistance),
+        );
+        final fade = widget.blurFade.value;
+        final result = _decorate(
+          child!,
+          alpha: widget.motion.alphaAt(widget.index),
+          scale: widget.motion.scaleAt(widget.index),
+          offset: widget.motion.offsetAt(widget.index),
+          blur: targetBlur * fade,
+        );
+        _layerWatch.stop();
+        if (_layerWatch.elapsedMicroseconds > 2000) {
+          LyricsDiagnostics.log('layer.build', {
+            'index': widget.index,
+            'ms': _layerWatch.elapsedMilliseconds,
+            'active': current,
+          });
+        }
+        return result;
+      },
+    );
+    return RepaintBoundary(child: animated);
+  }
+
+  Widget _decorate(
+    Widget child, {
+    required double alpha,
+    required double scale,
+    required double offset,
+    required double blur,
+  }) {
+    Widget result = child;
+    if (blur > 0.12) {
+      // 模糊输出会溢出行的排版盒，盖到相邻行上；先裁剪到本行再叠加，
+      // 否则下一行的模糊文字会不断覆在当前行上，看起来像颜色被遮盖。
+      result = ClipRect(
+        child: ImageFiltered(imageFilter: _blurFilter(blur), child: result),
+      );
+    }
+    if (alpha < 0.999) {
+      result = Opacity(opacity: alpha, child: result);
+    }
+    if ((scale - 1).abs() > 0.001) {
+      // 绕左侧对齐边缩放，右侧只溢出到页面留白里。
+      result = Transform.scale(
+        scale: scale,
+        alignment: Alignment.centerLeft,
+        child: result,
+      );
+    }
+    if (offset.abs() > 0.05) {
+      result = Transform.translate(offset: Offset(0, offset), child: result);
+    }
+    return result;
   }
 }
 
@@ -1419,125 +1863,6 @@ class _RenderLyricsShift extends RenderProxyBox {
       return false;
     }
     return child.hitTest(result, position: position - Offset(0, _shift));
-  }
-}
-
-/// 单行的行级动效：透明度、缩放、模糊与滚动位移补偿。
-///
-/// 数值全部来自 [LyricsMotion] 的共享时间轴，子组件通过 `child` 缓存，
-/// 过渡期间只有几个轻量包装层被重建。
-class _LyricLineLayer extends StatelessWidget {
-  const _LyricLineLayer({
-    super.key,
-    required this.motion,
-    required this.animation,
-    required this.activeLine,
-    required this.blurFactor,
-    required this.boundaryWindow,
-    required this.index,
-    required this.blurFade,
-    required this.child,
-  });
-
-  final LyricsMotion motion;
-
-  /// 由父级复用同一份合并后的 Listenable，避免每行每帧新建 merge 对象。
-  final Listenable animation;
-
-  /// 当前激活行。变化时所有行重新判断近/远，修复首次进入时当前行不解除模糊。
-  final ValueListenable<int> activeLine;
-
-  /// 远处行共享的量化模糊系数，避免每行单独监听连续动画。
-  final ValueListenable<double> blurFactor;
-  final int boundaryWindow;
-  final int index;
-
-  /// 模糊强度系数：手动翻阅时渐变到 0，停止后延迟渐变回 1。
-  final Animation<double> blurFade;
-  final Widget child;
-
-  /// 只为当前行附近的歌词逐帧更新，远处行由量化后的模糊系数驱动。
-  static const _animateWindow = 8;
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<int>(
-      valueListenable: activeLine,
-      builder: (context, active, _) {
-        final distance = active < 0 ? index : (index - active).abs();
-        if (distance > _animateWindow) {
-          final decorated = ValueListenableBuilder<double>(
-            valueListenable: blurFactor,
-            child: child,
-            builder: (context, factor, child) {
-              return _decorate(
-                child!,
-                alpha: LyricsMotionSpec.minEmphasis,
-                scale: 1,
-                offset: 0,
-                blur:
-                    LyricsMotionSpec.blurFor(LyricsMotionSpec.minEmphasis) *
-                    factor,
-              );
-            },
-          );
-          return distance <= boundaryWindow
-              ? RepaintBoundary(child: decorated)
-              : decorated;
-        }
-
-        final animated = AnimatedBuilder(
-          animation: animation,
-          child: child,
-          builder: (context, child) {
-            final fade = blurFade.value;
-            return _decorate(
-              child!,
-              alpha: motion.alphaAt(index),
-              scale: motion.scaleAt(index),
-              offset: motion.offsetAt(index),
-              blur: motion.blurAt(index) * fade,
-            );
-          },
-        );
-        return RepaintBoundary(child: animated);
-      },
-    );
-  }
-
-  Widget _decorate(
-    Widget child, {
-    required double alpha,
-    required double scale,
-    required double offset,
-    required double blur,
-  }) {
-    Widget result = child;
-    if (blur > 0.08) {
-      result = ImageFiltered(
-        imageFilter: ui.ImageFilter.blur(
-          sigmaX: blur,
-          sigmaY: blur,
-          tileMode: TileMode.decal,
-        ),
-        child: result,
-      );
-    }
-    if (alpha < 0.999) {
-      result = Opacity(opacity: alpha, child: result);
-    }
-    if ((scale - 1).abs() > 0.001) {
-      // 绕左侧对齐边缩放，右侧只溢出到页面留白里。
-      result = Transform.scale(
-        scale: scale,
-        alignment: Alignment.centerLeft,
-        child: result,
-      );
-    }
-    if (offset.abs() > 0.05) {
-      result = Transform.translate(offset: Offset(0, offset), child: result);
-    }
-    return result;
   }
 }
 

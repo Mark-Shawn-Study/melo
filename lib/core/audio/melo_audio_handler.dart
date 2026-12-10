@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../diagnostics/lyrics_diagnostics.dart';
 import '../logging/app_logger.dart';
 
 /// 全局音频处理器：统一管理播放器、系统媒体通知与后台播放状态。
@@ -18,6 +19,15 @@ class MeloAudioHandler extends BaseAudioHandler {
   StreamSubscription<Duration>? _positionForward;
   StreamSubscription<Duration?>? _durationForward;
   StreamSubscription<double>? _cacheProgressSubscription;
+
+  /// seek 后到平台确认新位置之前，对外报告冻结在目标位置。
+  ///
+  /// just_audio 在 seek 事件后会立刻按目标位置插值，但音频可能还在
+  /// buffering；平台的确认事件晚到时会把位置拉回，逐字歌词会先扫一段
+  /// 再回退。这里在确认前冻结，避免这段回退。
+  Duration? _frozenPosition;
+  DateTime? _seekEventAt;
+  Timer? _seekFreezeTimer;
 
   /// 对上层暴露稳定的播放进度流；切换音源时会转发新播放器的数据。
   final _positionController = StreamController<Duration>.broadcast();
@@ -102,6 +112,20 @@ class MeloAudioHandler extends BaseAudioHandler {
 
   /// 当前播放位置，供迷你播放器展示进度。
   Stream<Duration> get positionStream => _positionController.stream;
+
+  /// 当前播放器的实时位置。
+  ///
+  /// 位置流约 5Hz，逐字歌词需要帧级时间；歌词页每帧直接读取这个 getter，
+  /// 与 applemusic-like-lyrics 要求的「逐帧推送 currentTime」保持一致。
+  /// seek 后到平台确认前返回冻结的目标位置，避免 just_audio 的乐观插值
+  /// 让歌词先冲出去再被平台事件拉回。
+  Duration get position {
+    final frozen = _frozenPosition;
+    if (frozen != null) {
+      return frozen;
+    }
+    return _player.position;
+  }
 
   /// 当前音源时长。
   Stream<Duration?> get durationStream => _durationController.stream;
@@ -331,7 +355,23 @@ class MeloAudioHandler extends BaseAudioHandler {
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    _frozenPosition = position;
+    _seekEventAt = DateTime.now();
+    _seekFreezeTimer?.cancel();
+    _seekFreezeTimer = Timer(const Duration(seconds: 2), _clearSeekFreeze);
+    LyricsDiagnostics.key('audio.seekFreeze', {
+      'targetMs': position.inMilliseconds,
+    });
+    await _player.seek(position);
+  }
+
+  void _clearSeekFreeze() {
+    _frozenPosition = null;
+    _seekEventAt = null;
+    _seekFreezeTimer?.cancel();
+    _seekFreezeTimer = null;
+  }
 
   @override
   Future<void> skipToNext() async {
@@ -346,6 +386,7 @@ class MeloAudioHandler extends BaseAudioHandler {
   @override
   Future<void> stop() async {
     _fadeGeneration++;
+    _clearSeekFreeze();
     await _cancelCacheProgress();
     await _player.stop();
     await _player.setVolume(1);
@@ -354,7 +395,10 @@ class MeloAudioHandler extends BaseAudioHandler {
 
   /// 分发通知栏自定义按钮的点击。
   @override
-  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+  Future<dynamic> customAction(
+    String name, [
+    Map<String, dynamic>? extras,
+  ]) async {
     if (name == 'favorite') {
       await onToggleFavorite?.call();
       return null;
@@ -370,6 +414,20 @@ class MeloAudioHandler extends BaseAudioHandler {
     _playbackSubscription = player.playbackEventStream.listen(
       (event) {
         if (identical(player, _player)) {
+          final seekAt = _seekEventAt;
+          final frozen = _frozenPosition;
+          if (frozen != null &&
+              seekAt != null &&
+              event.updateTime.isAfter(
+                seekAt.add(const Duration(milliseconds: 30)),
+              )) {
+            LyricsDiagnostics.key('audio.seekSettled', {
+              'frozenMs': frozen.inMilliseconds,
+              'eventPosMs': event.updatePosition.inMilliseconds,
+              'eventTime': event.updateTime.toIso8601String(),
+            });
+            _clearSeekFreeze();
+          }
           _broadcastPlaybackState(event);
         }
       },
@@ -379,7 +437,13 @@ class MeloAudioHandler extends BaseAudioHandler {
     );
     _positionForward = player.positionStream.listen((position) {
       if (identical(player, _player)) {
-        _positionController.add(position);
+        final frozen = _frozenPosition;
+        final reported = frozen ?? position;
+        _positionController.add(reported);
+        LyricsDiagnostics.trace('audio.posStream', {
+          'posMs': reported.inMilliseconds,
+          'frozen': frozen != null,
+        });
       }
     });
     _durationForward = player.durationStream.listen((duration) {
@@ -390,6 +454,7 @@ class MeloAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> _detachPlayer() async {
+    _clearSeekFreeze();
     await _playbackSubscription?.cancel();
     await _positionForward?.cancel();
     await _durationForward?.cancel();
@@ -454,6 +519,16 @@ class MeloAudioHandler extends BaseAudioHandler {
   }
 
   void _broadcastPlaybackState([PlaybackEvent? event]) {
+    LyricsDiagnostics.log('audio.state', {
+      'playing': _player.playing,
+      'state': _player.processingState.name,
+      'posMs': position.inMilliseconds,
+      'eventPosMs': event?.updatePosition.inMilliseconds,
+      'eventTime': event?.updateTime.toIso8601String(),
+      'durationMs': _player.duration?.inMilliseconds,
+      'speed': _player.speed,
+      'index': event?.currentIndex,
+    });
     final showControls = _notificationControlsEnabled;
     playbackState.add(
       PlaybackState(
@@ -467,9 +542,7 @@ class MeloAudioHandler extends BaseAudioHandler {
               ]
             : const <MediaControl>[],
         systemActions: showControls
-            ? const {
-                MediaAction.seek,
-              }
+            ? const {MediaAction.seek}
             : const <MediaAction>{},
         androidCompactActionIndices: showControls ? const [0, 1, 2] : null,
         processingState: switch (_player.processingState) {
@@ -480,7 +553,7 @@ class MeloAudioHandler extends BaseAudioHandler {
           ProcessingState.completed => AudioProcessingState.completed,
         },
         playing: _player.playing,
-        updatePosition: _player.position,
+        updatePosition: position,
         bufferedPosition: _player.bufferedPosition,
         speed: _player.speed,
         queueIndex: event?.currentIndex,

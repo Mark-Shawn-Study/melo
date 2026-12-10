@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/audio/audio_handler_provider.dart';
 import '../../core/audio/melo_audio_handler.dart';
 import '../../core/cache/audio_cache_repository.dart';
+import '../../core/diagnostics/lyrics_diagnostics.dart';
 import '../../core/errors/melo_exception.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/network/http_headers.dart';
@@ -138,6 +139,14 @@ class PlayerController extends Notifier<PlayerState> {
   late ValueNotifier<Duration> _position;
   Duration _lastPosition = Duration.zero;
 
+  /// 用户 seek 的目标位置。
+  ///
+  /// just_audio 在 seek 完成前后仍可能从位置流吐出旧位置；在这段时间内
+  /// 忽略目标反方向上的采样，避免进度条先跳到目标又弹回旧位置。
+  Duration? _seekTarget;
+  bool _seekForward = true;
+  Timer? _seekTargetTimer;
+
   final _random = Random();
   final _shuffleHistory = <int>[];
 
@@ -223,6 +232,26 @@ class PlayerController extends Notifier<PlayerState> {
       if (_disposed || state.track == null) {
         return;
       }
+      final target = _seekTarget;
+      if (target != null) {
+        // seek 完成前的位置流可能仍是旧进度；只忽略目标反方向上的采样。
+        const tolerance = Duration(milliseconds: 100);
+        final stale = _seekForward
+            ? position < target - tolerance
+            : position > target + tolerance;
+        if (stale) {
+          LyricsDiagnostics.log('pos.stream.ignore', {
+            'posMs': position.inMilliseconds,
+            'targetMs': target.inMilliseconds,
+            'forward': _seekForward,
+          });
+          return;
+        }
+        _clearSeekTarget();
+      }
+      LyricsDiagnostics.trace('pos.stream', {
+        'posMs': position.inMilliseconds,
+      });
       _accumulateListening(position);
       _setPosition(position);
       _maybePrefetchNext(position);
@@ -237,6 +266,7 @@ class PlayerController extends Notifier<PlayerState> {
 
     ref.onDispose(() {
       _disposed = true;
+      _seekTargetTimer?.cancel();
       _handler.onSkipNext = null;
       _handler.onSkipPrevious = null;
       _handler.onToggleFavorite = null;
@@ -581,15 +611,77 @@ class PlayerController extends Notifier<PlayerState> {
     if (state.track == null) {
       return;
     }
-    await _handler.seek(position);
-    _setPosition(position);
+    LyricsDiagnostics.key('seek.request', {
+      'targetMs': position.inMilliseconds,
+      'lastMs': _lastPosition.inMilliseconds,
+      'track': state.track?.title,
+    });
+    _armSeekTarget(position);
+    try {
+      await _handler.seek(position);
+      LyricsDiagnostics.key('seek.done', {
+        'targetMs': position.inMilliseconds,
+        'playerPosMs': _handler.position.inMilliseconds,
+      });
+    } catch (error) {
+      LyricsDiagnostics.key('seek.error', {
+        'targetMs': position.inMilliseconds,
+        'error': '$error',
+      });
+      _clearSeekTarget();
+      rethrow;
+    }
+    if (!_disposed) {
+      // 位置流可能还没有追上目标，这里先把 UI 位置推到目标，避免进度条回弹。
+      _setPosition(position);
+    }
+  }
+
+  /// 记录 seek 目标；超时后自动解除，避免位置流始终不追上时卡死。
+  void _armSeekTarget(Duration target) {
+    _seekTarget = target;
+    _seekForward = target >= _lastPosition;
+    LyricsDiagnostics.log('seek.arm', {
+      'targetMs': target.inMilliseconds,
+      'lastMs': _lastPosition.inMilliseconds,
+      'forward': _seekForward,
+    });
+    _seekTargetTimer?.cancel();
+    _seekTargetTimer = Timer(const Duration(seconds: 2), () {
+      _seekTarget = null;
+      _seekTargetTimer = null;
+      LyricsDiagnostics.key('seek.timeout', {
+        'targetMs': target.inMilliseconds,
+      });
+    });
+  }
+
+  void _clearSeekTarget() {
+    if (_seekTarget != null) {
+      LyricsDiagnostics.log('seek.clear', {
+        'targetMs': _seekTarget!.inMilliseconds,
+      });
+    }
+    _seekTarget = null;
+    _seekTargetTimer?.cancel();
+    _seekTargetTimer = null;
   }
 
   /// 更新位置广播；内部同时记录最近位置，供「上一首回开头」等逻辑使用。
   void _setPosition(Duration position) {
+    LyricsDiagnostics.trace('pos.set', {
+      'posMs': position.inMilliseconds,
+      'lastMs': _lastPosition.inMilliseconds,
+    });
     _lastPosition = position;
     _position.value = position;
   }
+
+  /// 供歌词页逐帧采样的实时位置。
+  ///
+  /// 位置流约 5Hz，逐字扫光需要帧级时间；这里直接读播放器 getter，
+  /// 由歌词页的 Ticker 每帧采样，和 applemusic-like-lyrics 的逐帧推送一致。
+  Duration get livePosition => _handler.position;
 
   Future<bool> _playIndex(int index, {bool pushShuffleHistory = true}) async {
     final queue = state.queue;
@@ -690,6 +782,7 @@ class PlayerController extends Notifier<PlayerState> {
     required VoidCallback commit,
   }) async {
     final token = ++_playToken;
+    _clearSeekTarget();
     _prefetchedUid = null;
     final previousQuality = _activeQuality;
     final previousCompletionHandled = _completionHandled;
@@ -1215,6 +1308,7 @@ class PlayerController extends Notifier<PlayerState> {
   Future<bool> _resumeCurrent() async {
     if (_handler.playbackState.value.processingState ==
         AudioProcessingState.completed) {
+      _clearSeekTarget();
       await _handler.seek(Duration.zero);
       _setPosition(Duration.zero);
     }
@@ -1227,6 +1321,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (state.track == null) {
       return false;
     }
+    _clearSeekTarget();
     await _handler.seek(Duration.zero);
     await _handler.play();
     state = state.copyWith(isPlaying: true, clearError: true);

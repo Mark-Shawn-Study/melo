@@ -5,31 +5,59 @@ import 'package:flutter/material.dart';
 
 import '../data/lyrics_models.dart';
 import 'lyrics_clock.dart';
+import 'lyrics_motion.dart';
 
-/// 长音词的逐字动画参数，对齐 SPICaMusic 的常量。
+/// 长音词的逐字动画参数。
+///
+/// 对齐 applemusic-like-lyrics：时长达到 1s 的词（包括中日韩单字）会
+/// 逐字符做膨胀、上浮与辉光；最后一个词额外加强。
 const _slowWordMinDurationMs = 1000;
-const _slowWordCharDurationThresholdMs = 200.0;
 const _slowWordAnimationRatio = 0.8;
-const _slowWordMaxScaleIncrease = 0.1;
-const _slowWordMaxDip = 0.5;
-const _slowWordMaxFloatOffset = 4.0;
-const _wordGlowAlpha = 0.3;
-const _wordGlowBlurSigma = 8.0;
 
-/// 已唱词相对基线的上抬距离。
+/// 辉光相对歌词颜色的最大不透明度。
+const _wordGlowAlpha = 0.55;
+
+/// 扫光边缘宽度相对字号的倍数。0.5em 接近 iPad 版 Apple Music。
+const _sweepFadeRatio = 0.5;
+
+/// 蒙版图层在首尾行额外的上下余量，覆盖逐字上抬与辉光溢出。
+const _maskOverflow = 12.0;
+
+/// 已唱文本整体上抬的高度（逻辑像素，负值向上）。
+///
+/// 对齐 applemusic-like-lyrics：一个词被唱过之后轻微上浮，当前词按自己的
+/// 演唱进度从 0 抬到这个高度，唱完后并入“已唱”一侧，因此词与词之间不会
+/// 出现落回基线的跳变。
+///
+/// 注意：排查“整行颜色跳变”期间，激活行被改成整行一次绘制，这个上抬只剩
+/// 在辉光层里（肉眼看不到）。现在用「裁剪 + 平移整行排版结果」恢复：与
+/// 整行共用同一套字形度量，不会像逐词 TextPainter 那样出现基线/字距偏差，
+/// 也不用每帧给每个词单独排版或压栈。
 const _wordLift = -1.5;
 
-/// 激活行里未唱部分的透明度比例，与已唱部分保持同一颜色。
-const _unsungDimAlpha = 0.32;
-
-/// 蒙版在首尾行额外的上下余量，覆盖逐字上抬与长音词下沉。
-const _maskOverflow = 6.0;
-
-/// 一行歌词：逐字歌词在当前行使用卡拉 OK 扫描，其余行保持静态显示。
+/// 蒙版与被清区域为抬起的词额外留出的上沿余量，避免削掉字形的上沿。
 ///
-/// 整行只绘制一次：已唱部分保持原色并随进度轻微上抬，未唱部分由蒙版压暗
-/// 到低透明度，前沿带羽化渐变，因此不会出现两层文字叠加。长音词（拉丁文
-/// 等非中日韩文字）还会逐字膨胀、下沉并外发光。
+/// 只向上留：上抬只会让字形上移，向下扩展会压到下一视觉行的字形。
+const _liftSlack = 3.0;
+
+/// 强调动画的分段贝塞尔：中点达到峰值，结束时回落到原状。
+const _empBezIn = Cubic(0.2, 0.4, 0.58, 1.0);
+const _empBezOut = Cubic(0.3, 0.0, 0.58, 1.0);
+
+double _empEasing(double value) {
+  final t = value.clamp(0.0, 1.0).toDouble();
+  final eased = t < 0.5
+      ? _empBezIn.transform(t * 2)
+      : 1 - _empBezOut.transform((t - 0.5) * 2);
+  return eased.clamp(0.0, 1.0);
+}
+
+/// 一行歌词：逐字歌词在当前行使用整行连续扫光，其余行保持静态显示。
+///
+/// 激活行只绘制一次文本：已唱部分保持原色，未唱部分由一个贯穿整行的
+/// 渐变前沿压暗；前沿按词的宽度与时间推进，词与词之间不会出现硬边。
+/// 已唱的词会轻微上抬，当前词随演唱进度抬起；长音词（含中日韩单字）还会
+/// 逐字膨胀、上浮并外发光。
 class KaraokeLyricLine extends StatelessWidget {
   const KaraokeLyricLine({
     super.key,
@@ -75,7 +103,9 @@ class KaraokeLyricLine extends StatelessWidget {
   final Animation<double>? romanizationReveal;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _buildContent(context);
+
+  Widget _buildContent(BuildContext context) {
     // 逐字歌词由 TextPainter 直接排版，不会自动继承主题字体，这里显式合并。
     final baseStyle = DefaultTextStyle.of(context).style;
 
@@ -91,7 +121,7 @@ class KaraokeLyricLine extends StatelessWidget {
                 fontSize: fontSize,
                 height: 1.35,
                 fontWeight: FontWeight.w500,
-                color: unsungColor.withValues(alpha: 0.55),
+                color: unsungColor.withValues(alpha: 0.45),
               ),
             ),
           ),
@@ -194,7 +224,7 @@ class KaraokeLyricLine extends StatelessWidget {
                         fontSize: fontSize * 0.62,
                         height: 1.25,
                         fontWeight: FontWeight.w500,
-                        color: unsungColor.withValues(alpha: 0.7),
+                        color: unsungColor.withValues(alpha: 0.35),
                       ),
                     ),
                   ],
@@ -374,9 +404,12 @@ class _SweptLayout {
     required this.sungColor,
     required this.sungStyle,
     required this.unsung,
+    required this.sung,
     required this.wordStarts,
     required this.wordSegments,
+    required this.timedSegments,
     required this.rows,
+    required this.fadeWidth,
   });
 
   final List<LyricWord> words;
@@ -385,30 +418,24 @@ class _SweptLayout {
   final Color sungColor;
   final TextStyle sungStyle;
   final TextPainter unsung;
+
+  /// 整行一次性绘制的已唱层；逐词重绘在真机上会占满 UI 线程。
+  final TextPainter sung;
   final List<int> wordStarts;
 
   /// 每个词按视觉行切分后的片段；单词跨行时会被拆成多段。
   final List<List<_WordSegment>> wordSegments;
+
+  /// 带时间的片段，用于计算整行扫光前沿。
+  final List<_TimedSegment> timedSegments;
   final List<_SweepRow> rows;
+
+  /// 扫光边缘宽度（逻辑像素）。
+  final double fadeWidth;
 
   double get height => unsung.height;
 
-  late final List<List<TextPainter>?> _segmentPainters =
-      List<List<TextPainter>?>.filled(wordSegments.length, null);
   Map<int, _SlowWord>? _slowWords;
-
-  /// 指定词某个片段的绘制器，仅在激活行被首次绘制时创建。
-  TextPainter segmentPainter(int wordIndex, int segmentIndex) {
-    final painters = _segmentPainters[wordIndex] ??= [
-      for (final segment in wordSegments[wordIndex])
-        TextPainter(
-          text: TextSpan(text: segment.text, style: sungStyle),
-          textDirection: TextDirection.ltr,
-          textScaler: textScaler,
-        )..layout(),
-    ];
-    return painters[segmentIndex];
-  }
 
   /// 需要逐字动画的长音词；跨行词由片段绘制兜底，不参与逐字动画。
   Map<int, _SlowWord> get slowWords {
@@ -433,19 +460,28 @@ class _SweptLayout {
       textAlign: TextAlign.left,
       textScaler: textScaler,
     )..layout(maxWidth: maxWidth);
+    final sungStyle = style.copyWith(color: sungColor);
+    final sung = sungColor == unsungColor
+        ? unsung
+        : (TextPainter(
+            text: TextSpan(text: text, style: sungStyle),
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.left,
+            textScaler: textScaler,
+          )..layout(maxWidth: maxWidth));
 
     final starts = <int>[];
     final segments = <List<_WordSegment>>[];
-    final firstTop = _lineTopOf(unsung, 0);
+    final metrics = unsung.computeLineMetrics();
     var offset = 0;
     for (final word in words) {
       starts.add(offset);
       segments.add(
         _buildWordSegments(
           unsung,
+          metrics: metrics,
           word: word,
           wordStart: offset,
-          firstTop: firstTop,
         ),
       );
       offset += word.text.length;
@@ -456,23 +492,86 @@ class _SweptLayout {
       maxWidth: maxWidth,
       textScaler: textScaler,
       sungColor: sungColor,
-      sungStyle: style.copyWith(color: sungColor),
+      sungStyle: sungStyle,
       unsung: unsung,
+      sung: sung,
       wordStarts: starts,
       wordSegments: segments,
-      rows: _buildRows(segments, unsung.computeLineMetrics(), unsung.height),
+      timedSegments: _buildTimedSegments(words, segments),
+      rows: _buildRows(segments, metrics, unsung.height),
+      fadeWidth: (style.fontSize ?? 22) * _sweepFadeRatio,
     );
+  }
+
+  /// 为每个片段分配时间：单词跨行时按片段宽度分摊时长。
+  static List<_TimedSegment> _buildTimedSegments(
+    List<LyricWord> words,
+    List<List<_WordSegment>> wordSegments,
+  ) {
+    final result = <_TimedSegment>[];
+    for (var wordIndex = 0; wordIndex < words.length; wordIndex++) {
+      final segments = wordSegments[wordIndex];
+      if (segments.isEmpty) {
+        continue;
+      }
+      final word = words[wordIndex];
+      final totalMs = (word.end - word.start).inMilliseconds;
+      final totalWidth = segments.fold<double>(
+        0,
+        (sum, segment) => sum + segment.rect.width,
+      );
+      var widths = 0.0;
+      for (
+        var segmentIndex = 0;
+        segmentIndex < segments.length;
+        segmentIndex++
+      ) {
+        final segment = segments[segmentIndex];
+        final int startMs;
+        final int rawEndMs;
+        if (segments.length == 1 || totalWidth <= 0) {
+          startMs = word.start.inMilliseconds;
+          rawEndMs = word.end.inMilliseconds;
+        } else {
+          startMs =
+              word.start.inMilliseconds +
+              (totalMs * widths / totalWidth).round();
+          rawEndMs =
+              word.start.inMilliseconds +
+              (totalMs * (widths + segment.rect.width) / totalWidth).round();
+        }
+        result.add(
+          _TimedSegment(
+            wordIndex: wordIndex,
+            segmentIndex: segmentIndex,
+            rect: segment.rect,
+            rowTop: segment.rowTop,
+            start: Duration(milliseconds: startMs),
+            end: Duration(
+              milliseconds: rawEndMs > startMs ? rawEndMs : startMs + 1,
+            ),
+          ),
+        );
+        widths += segment.rect.width;
+      }
+    }
+    return result;
   }
 
   /// 按视觉行把词切成片段：同一片段内的字符一定落在同一视觉行。
   ///
   /// 单个词可能因为行宽不足被拆到多行；整词用一套单行排版绘制会压到词首
-  /// 所在行，因此这里先按字符的行顶位置分组，绘制时逐片段落位。
+  /// 所在行，因此这里先按字符的行归属分组，绘制时逐片段落位。
+  ///
+  /// 行归属不能直接比较 caret 的 dy：同一视觉行内不同字体 run 的 caret 盒
+  /// 高度不同（韩文与拉丁文混排时差约 2px），会被误判成两行；一行被拆成
+  /// 两行后，压暗矩形会按“下一行从行首铺满”覆盖整行，扫光就会反复整行
+  /// 变浅。这里统一改用 [ui.LineMetrics] 的行盒来判断归属。
   static List<_WordSegment> _buildWordSegments(
     TextPainter layout, {
+    required List<ui.LineMetrics> metrics,
     required LyricWord word,
     required int wordStart,
-    required double firstTop,
   }) {
     final segments = <_WordSegment>[];
     if (word.text.isEmpty) {
@@ -480,13 +579,13 @@ class _SweptLayout {
     }
 
     var segmentStart = 0;
-    var segmentTop = _lineTopOf(layout, wordStart) - firstTop;
+    var segmentLine = _lineIndexAt(layout, metrics, wordStart);
     for (var index = 1; index <= word.text.length; index++) {
       final isEnd = index == word.text.length;
-      final rowTop = isEnd
-          ? segmentTop
-          : _lineTopOf(layout, wordStart + index) - firstTop;
-      if (!isEnd && (rowTop - segmentTop).abs() < 0.5) {
+      final line = isEnd
+          ? segmentLine
+          : _lineIndexAt(layout, metrics, wordStart + index);
+      if (!isEnd && line == segmentLine) {
         continue;
       }
       final text = word.text.substring(segmentStart, index);
@@ -495,19 +594,56 @@ class _SweptLayout {
           _WordSegment(
             text: text,
             rect: _wordBox(layout, wordStart + segmentStart, wordStart + index),
-            rowTop: segmentTop,
+            lineIndex: segmentLine,
+            rowTop: _lineTop(metrics, segmentLine),
           ),
         );
       }
       segmentStart = index;
-      segmentTop = rowTop;
+      segmentLine = line;
     }
     return segments;
   }
 
   /// 指定字符所在视觉行的顶部位置。
-  static double _lineTopOf(TextPainter layout, int offset) {
-    return layout.getOffsetForCaret(TextPosition(offset: offset), Rect.zero).dy;
+  static double _lineTop(List<ui.LineMetrics> metrics, int index) {
+    var top = 0.0;
+    for (var i = 0; i < index && i < metrics.length; i++) {
+      top += metrics[i].height;
+    }
+    return top;
+  }
+
+  /// 指定字符属于哪一条视觉行（按 caret 与各行顶部最近匹配）。
+  ///
+  /// 不要再改回「caret.dy 相等就属于同一行」：同一视觉行里，韩文、拉丁文等
+  /// 不同字体 run 的 caret 盒高度不同（实测相差约 2px），直接比较会把一行
+  /// 拆成两行。拆出来的“下一行”在压暗时从行首铺满整宽，会把同一视觉行上
+  /// 已唱的字重新压暗——表现为扫光经过字符间隔时整行反复变浅、点击歌词跳转
+  /// 后高亮先扫一小段又“消失”。行归属只能由 [ui.LineMetrics] 的行盒给出。
+  static int _lineIndexAt(
+    TextPainter layout,
+    List<ui.LineMetrics> metrics,
+    int offset,
+  ) {
+    if (metrics.isEmpty) {
+      return 0;
+    }
+    final dy = layout
+        .getOffsetForCaret(TextPosition(offset: offset), Rect.zero)
+        .dy;
+    var best = 0;
+    var bestDelta = double.infinity;
+    var top = 0.0;
+    for (var index = 0; index < metrics.length; index++) {
+      final delta = (dy - top).abs();
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = index;
+      }
+      top += metrics[index].height;
+    }
+    return best;
   }
 
   Map<int, _SlowWord> _buildSlowWords() {
@@ -519,8 +655,7 @@ class _SweptLayout {
         continue;
       }
       final word = words[index];
-      final intensity = _slowWordIntensity(word);
-      if (intensity <= 0) {
+      if (!_shouldEmphasize(word)) {
         continue;
       }
       final rect = segments.first.rect;
@@ -528,28 +663,66 @@ class _SweptLayout {
         continue;
       }
 
+      final trimmed = word.text.trim();
+      if (trimmed.isEmpty) {
+        continue;
+      }
+      final leading = word.text.length - word.text.trimLeft().length;
+      final graphemes = trimmed.characters.toList(growable: false);
+      if (graphemes.isEmpty) {
+        continue;
+      }
+
       final chars = <TextPainter>[];
       final charRects = <Rect>[];
-      final start = wordStarts[index];
-      for (var i = 0; i < word.text.length; i++) {
+      var utf16Offset = leading;
+      for (final grapheme in graphemes) {
         chars.add(
           TextPainter(
-            text: TextSpan(text: word.text[i], style: sungStyle),
+            text: TextSpan(text: grapheme, style: sungStyle),
             textDirection: TextDirection.ltr,
             textScaler: textScaler,
           )..layout(),
         );
-        charRects.add(_wordBox(unsung, start + i, start + i + 1));
+        final start = wordStarts[index] + utf16Offset;
+        charRects.add(_wordBox(unsung, start, start + grapheme.length));
+        utf16Offset += grapheme.length;
       }
+      if (chars.isEmpty) {
+        continue;
+      }
+
+      // 用字符紧框的并集做缩放/辉光的中心，避免词尾空格把中心拉偏。
+      var glyphBounds = charRects.first;
+      for (final charRect in charRects.skip(1)) {
+        glyphBounds = glyphBounds.expandToInclude(charRect);
+      }
+
+      final durationMs = math.max(0, (word.end - word.start).inMilliseconds);
+      final du = math.max(_slowWordMinDurationMs, durationMs).toDouble();
+      var amount = du / 2000;
+      amount = amount > 1 ? math.sqrt(amount) : math.pow(amount, 3).toDouble();
+      var blur = du / 3000;
+      blur = blur > 1 ? math.sqrt(blur) : math.pow(blur, 3).toDouble();
+      amount *= 0.6;
+      blur *= 0.5;
+      // 行末最后一个词额外加强，形成收句的重音。
+      if (index == words.length - 1) {
+        amount *= 1.6;
+        blur *= 1.5;
+      }
+      amount = math.min(1.2, amount);
+      blur = math.min(0.8, blur);
 
       result[index] = _SlowWord(
         word: word,
         chars: chars,
         charRects: charRects,
-        bounds: rect,
+        bounds: glyphBounds,
         top: segments.first.rowTop,
-        scaleAmplitude: _slowWordScaleAmplitude(intensity),
-        dipAmplitude: _slowWordDipAmplitude(intensity),
+        amount: amount,
+        blur: blur,
+        fontSize: sungStyle.fontSize ?? 22,
       );
     }
     return result;
@@ -564,56 +737,53 @@ class _SweptLayout {
     List<ui.LineMetrics> metrics,
     double fallbackHeight,
   ) {
-    final all = <(int, _WordSegment)>[];
+    final all = <(int, int, _WordSegment)>[];
     for (var wordIndex = 0; wordIndex < wordSegments.length; wordIndex++) {
-      for (final segment in wordSegments[wordIndex]) {
-        all.add((wordIndex, segment));
+      final segmentsOfWord = wordSegments[wordIndex];
+      for (
+        var segmentIndex = 0;
+        segmentIndex < segmentsOfWord.length;
+        segmentIndex++
+      ) {
+        all.add((wordIndex, segmentIndex, segmentsOfWord[segmentIndex]));
       }
     }
     if (all.isEmpty) {
       return const [];
     }
     all.sort((a, b) {
-      final byTop = a.$2.rowTop.compareTo(b.$2.rowTop);
-      if (byTop != 0) {
-        return byTop;
+      final byLine = a.$3.lineIndex.compareTo(b.$3.lineIndex);
+      if (byLine != 0) {
+        return byLine;
       }
-      return a.$2.rect.left.compareTo(b.$2.rect.left);
+      return a.$3.rect.left.compareTo(b.$3.rect.left);
     });
 
     final rows = <_SweepRow>[];
     var index = 0;
-    var line = 0;
     while (index < all.length) {
-      final top = all[index].$2.rowTop;
+      final line = all[index].$3.lineIndex;
+      final top = all[index].$3.rowTop;
       final height = line < metrics.length
           ? metrics[line].height
           : fallbackHeight;
       final segments = <_RowSegment>[];
-      while (index < all.length && (all[index].$2.rowTop - top).abs() < 0.5) {
+      while (index < all.length && all[index].$3.lineIndex == line) {
         segments.add(
-          _RowSegment(wordIndex: all[index].$1, rect: all[index].$2.rect),
+          _RowSegment(
+            wordIndex: all[index].$1,
+            segmentIndex: all[index].$2,
+            rect: all[index].$3.rect,
+          ),
         );
         index++;
       }
       segments.sort((a, b) => a.rect.left.compareTo(b.rect.left));
       rows.add(_SweepRow(segments: segments, top: top, bottom: top + height));
-      line++;
     }
 
-    // 首行与末行额外留出余量，覆盖逐字上抬和长音词的下沉。
-    final first = rows.first;
-    rows[0] = _SweepRow(
-      segments: first.segments,
-      top: first.top - _maskOverflow,
-      bottom: first.bottom,
-    );
-    final last = rows.last;
-    rows[rows.length - 1] = _SweepRow(
-      segments: last.segments,
-      top: last.top,
-      bottom: last.bottom + _maskOverflow,
-    );
+    // 行内不再额外扩展上下边界：额外留白会让相邻行的压暗矩形重叠，
+    // 导致边界处被 dstIn 压暗两次；绘制时的图层余量已由 saveLayer 提供。
     return rows;
   }
 
@@ -652,6 +822,7 @@ class _WordSegment {
   const _WordSegment({
     required this.text,
     required this.rect,
+    required this.lineIndex,
     required this.rowTop,
   });
 
@@ -661,15 +832,44 @@ class _WordSegment {
   /// 片段在整段排版中的横向盒子。
   final Rect rect;
 
-  /// 片段所在视觉行的顶部位置（相对首行）。
+  /// 片段所在的视觉行下标。
+  final int lineIndex;
+
+  /// 片段所在视觉行的顶部位置（相对段落顶部）。
   final double rowTop;
 }
 
+/// 带时间的片段，用于把词的时间映射到横向扫光位置。
+class _TimedSegment {
+  const _TimedSegment({
+    required this.wordIndex,
+    required this.segmentIndex,
+    required this.rect,
+    required this.rowTop,
+    required this.start,
+    required this.end,
+  });
+
+  final int wordIndex;
+  final int segmentIndex;
+  final Rect rect;
+  final double rowTop;
+  final Duration start;
+  final Duration end;
+}
+
 class _RowSegment {
-  const _RowSegment({required this.wordIndex, required this.rect});
+  const _RowSegment({
+    required this.wordIndex,
+    required this.segmentIndex,
+    required this.rect,
+  });
 
   /// 片段所属的词下标。
   final int wordIndex;
+
+  /// 片段在词内的序号，用于判断扫光是否已经经过该片段。
+  final int segmentIndex;
   final Rect rect;
 }
 
@@ -729,7 +929,39 @@ class _SweepPosition {
   }
 }
 
-/// 长音词：逐字符缩放与下沉。
+/// 整行扫光前沿。
+///
+/// 每个词都从自己的左边缘开始填充：词开始时整词未唱，结束时整词已唱。
+/// 这样词与词之间的停顿不会把下一个词提前点亮，韩语等按词/音节给时间的
+/// 歌词不会出现整词颜色跳变；词内仍用 `fadeWidth` 的羽化带平滑过渡。
+class _SweepCursor {
+  const _SweepCursor({required this.current, required this.progress});
+
+  final _TimedSegment? current;
+  final double progress;
+
+  static _SweepCursor at(_SweptLayout layout, Duration now) {
+    _TimedSegment? current;
+    for (final segment in layout.timedSegments) {
+      if (segment.start > now) {
+        break;
+      }
+      current = segment;
+    }
+    if (current == null) {
+      return const _SweepCursor(current: null, progress: 0);
+    }
+
+    final total = (current.end - current.start).inMilliseconds;
+    final elapsed = (now - current.start).inMilliseconds;
+    final progress = total <= 0
+        ? 1.0
+        : (elapsed / total).clamp(0.0, 1.0).toDouble();
+    return _SweepCursor(current: current, progress: progress);
+  }
+}
+
+/// 长音词：逐字符缩放、上浮与辉光。
 class _SlowWord {
   const _SlowWord({
     required this.word,
@@ -737,8 +969,9 @@ class _SlowWord {
     required this.charRects,
     required this.bounds,
     required this.top,
-    required this.scaleAmplitude,
-    required this.dipAmplitude,
+    required this.amount,
+    required this.blur,
+    required this.fontSize,
   });
 
   final LyricWord word;
@@ -748,8 +981,11 @@ class _SlowWord {
 
   /// 所在视觉行的顶部位置。
   final double top;
-  final double scaleAmplitude;
-  final double dipAmplitude;
+
+  /// 强调强度与辉光强度，由词时长换算。
+  final double amount;
+  final double blur;
+  final double fontSize;
 
   /// 单个字符的动画进度：字符依次起步，整词结束前全部完成。
   double charProgress(int index, double wordProgress) {
@@ -769,24 +1005,27 @@ class _SlowWord {
     );
   }
 
-  /// 膨胀曲线为经过三个基准点的抛物线。
+  /// 强调缩放：中点达到峰值，结束时回到原状。
   double charScale(double progress) {
-    if (scaleAmplitude <= 0) {
-      return 1;
-    }
-    return 1 + 4 * scaleAmplitude * progress * (1 - progress);
+    return 1 + 0.1 * amount * _empEasing(progress);
   }
 
-  /// 下沉曲线按反向时间计算，经过三个基准点。
-  double charFloatOffset(double progress) {
-    if (dipAmplitude <= 0) {
-      return 0;
-    }
-    final reversed = 1 - progress;
-    final dip =
-        (2 + 4 * dipAmplitude) * reversed * reversed -
-        (1 + 4 * dipAmplitude) * reversed;
-    return _slowWordMaxFloatOffset * dip;
+  /// 字符间的轻微推挤。
+  double charOffsetX(int index, double progress) {
+    final count = chars.length;
+    return -_empEasing(progress) *
+        0.03 *
+        amount *
+        (count / 2 - index) *
+        fontSize;
+  }
+
+  /// 上浮：强调曲线叠加一个正弦拱形，扫完后保持轻微上移。
+  double charOffsetY(double progress) {
+    final eased = _empEasing(progress);
+    final glowOffset = -eased * 0.025 * amount;
+    final float = -(math.sin(math.pi * progress) * 0.05 + progress * 0.05);
+    return (glowOffset + float) * fontSize;
   }
 }
 
@@ -808,7 +1047,12 @@ class _SweepPainter extends CustomPainter {
   final Duration timeOffset;
 
   static const _opaque = Color(0xFF000000);
-  static const _dimmed = Color.fromRGBO(0, 0, 0, _unsungDimAlpha);
+  static const _dimmed = Color.fromRGBO(
+    0,
+    0,
+    0,
+    LyricsMotionSpec.activeMaskAlpha,
+  );
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -821,51 +1065,91 @@ class _SweepPainter extends CustomPainter {
       return;
     }
 
+    final now = clock.value + timeOffset;
+    final sweep = _SweepPosition.at(layout.words, now);
+    final cursor = _SweepCursor.at(layout, now);
+
     // 激活行只绘制一次文本：已唱部分保持原色，未唱部分由蒙版压暗，
     // 因此不会出现两层文字叠在一起的重影。
-    // 蒙版层上下留出与蒙版一致的余量：逐字上抬、长音下沉都可能越过
-    // 排版盒，严格按文本高度裁剪会削掉字形下沿。
-    final sweep = _SweepPosition.at(layout.words, clock.value + timeOffset);
+    // 蒙版层上下留出余量：逐字上抬、长音缩放与辉光都可能越过排版盒。
     canvas.saveLayer(
       Rect.fromLTRB(0, -_maskOverflow, size.width, size.height + _maskOverflow),
       Paint(),
     );
-    _paintSung(canvas, sweep);
-    _paintDim(canvas, size, sweep);
+    // 辉光必须画在基字下面：它是字形周围的光晕，不是覆盖在字形上的亮层。
+    // 画在上面会让强调词的整字颜色随辉光脉冲一起变亮，看起来像颜色跳变。
+    _paintGlow(canvas, sweep, _wordLift * sweep.progress);
+    _paintSung(canvas);
+    _paintLifted(canvas, sweep);
+    _paintDim(canvas, size, cursor);
     canvas.restore();
-
-    // 发光置于蒙版之后，保持整词均匀晕开。
-    _paintGlow(canvas, sweep);
   }
 
-  void _paintSung(Canvas canvas, _SweepPosition sweep) {
-    final slowWords = layout.slowWords;
+  void _paintSung(Canvas canvas) {
+    // 整行只画一次。逐词 TextPainter 每帧重绘会占满 UI 线程，是掉帧主因。
+    layout.sung.paint(canvas, Offset.zero);
+  }
 
-    for (var index = 0; index < layout.wordSegments.length; index++) {
-      final progress = sweep.progressOf(index);
-      final lift = _wordLift * progress;
-      final slow = slowWords[index];
-      if (slow != null) {
-        _paintSlowWord(canvas, slow, progress, lift);
+  /// 已唱词整体上抬、当前词按演唱进度上抬。
+  ///
+  /// 复用整行排版结果做「裁剪 + 平移」：先清掉基线位置的原字形，再在词的
+  /// 矩形内把整行平移后重绘一次，只有该词的字形会落进裁剪区。这样既保留了
+  /// 上抬，又避免逐词 TextPainter 的字距/基线偏差与逐帧排版开销。
+  void _paintLifted(Canvas canvas, _SweepPosition sweep) {
+    final current = sweep.index;
+    if (current < 0) {
+      return;
+    }
+
+    final done = Path();
+    var hasDone = false;
+    for (var index = 0; index < current; index++) {
+      hasDone |= _addWordRects(done, layout.wordSegments[index]);
+    }
+    if (hasDone) {
+      _paintRaised(canvas, done, _wordLift);
+    }
+
+    if (sweep.progress <= 0 || current >= layout.wordSegments.length) {
+      return;
+    }
+    final active = Path();
+    if (!_addWordRects(active, layout.wordSegments[current])) {
+      return;
+    }
+    _paintRaised(canvas, active, _wordLift * sweep.progress);
+  }
+
+  /// 把一个词的各个片段矩形加入裁剪路径；没有可绘制矩形时返回 false。
+  static bool _addWordRects(Path path, List<_WordSegment> segments) {
+    var added = false;
+    for (final segment in segments) {
+      final rect = segment.rect;
+      if (rect.width <= 0 || rect.height <= 0) {
         continue;
       }
-
-      final segments = layout.wordSegments[index];
-      for (
-        var segmentIndex = 0;
-        segmentIndex < segments.length;
-        segmentIndex++
-      ) {
-        final segment = segments[segmentIndex];
-        final rect = segment.rect;
-        if (rect.width <= 0 || rect.height <= 0) {
-          continue;
-        }
-        layout
-            .segmentPainter(index, segmentIndex)
-            .paint(canvas, Offset(rect.left, segment.rowTop + lift));
-      }
+      path.addRect(
+        Rect.fromLTRB(
+          rect.left - 1,
+          rect.top - _liftSlack,
+          rect.right + 1,
+          rect.bottom + 1,
+        ),
+      );
+      added = true;
     }
+    return added;
+  }
+
+  /// 在 [path] 范围内清掉基线字形，再把整行平移 [lift] 后重绘。
+  void _paintRaised(Canvas canvas, Path path, double lift) {
+    canvas.drawPath(path, Paint()..blendMode = BlendMode.clear);
+    canvas.save();
+    // 裁剪边界在字形墨迹之外，关闭抗锯齿可以少一次路径光栅化。
+    canvas.clipPath(path, doAntiAlias: false);
+    canvas.translate(0, lift);
+    layout.sung.paint(canvas, Offset.zero);
+    canvas.restore();
   }
 
   void _paintSlowWord(
@@ -874,104 +1158,182 @@ class _SweepPainter extends CustomPainter {
     double progress,
     double lift,
   ) {
-    final pivot = Offset(slow.bounds.center.dx, slow.bounds.bottom + lift);
     for (var index = 0; index < slow.chars.length; index++) {
-      final charProgress = slow.charProgress(index, progress);
-      final scale = slow.charScale(charProgress);
-      final dy = slow.charFloatOffset(charProgress);
-      final rect = slow.charRects[index];
-
-      canvas.save();
-      if (scale != 1) {
-        canvas.translate(pivot.dx, pivot.dy);
-        canvas.scale(scale);
-        canvas.translate(-pivot.dx, -pivot.dy);
-      }
-      slow.chars[index].paint(canvas, Offset(rect.left, slow.top + lift + dy));
-      canvas.restore();
+      _paintSlowChar(
+        canvas,
+        slow,
+        index,
+        slow.charProgress(index, progress),
+        lift,
+      );
     }
   }
 
-  /// 把未唱部分压暗成同一颜色的低透明度，已唱部分保持全亮。
-  void _paintDim(Canvas canvas, Size size, _SweepPosition sweep) {
+  void _paintSlowChar(
+    Canvas canvas,
+    _SlowWord slow,
+    int index,
+    double charProgress,
+    double lift,
+  ) {
+    final scale = slow.charScale(charProgress);
+    final dx = slow.charOffsetX(index, charProgress);
+    final dy = slow.charOffsetY(charProgress);
+    final rect = slow.charRects[index];
+    final pivot = Offset(slow.bounds.center.dx, slow.bounds.bottom + lift);
+
+    canvas.save();
+    if (scale != 1) {
+      canvas.translate(pivot.dx, pivot.dy);
+      canvas.scale(scale);
+      canvas.translate(-pivot.dx, -pivot.dy);
+    }
+    slow.chars[index].paint(
+      canvas,
+      Offset(rect.left + dx, slow.top + dy + lift),
+    );
+    canvas.restore();
+  }
+
+  /// 把未唱部分压暗成同一颜色的低透明度。
+  ///
+  /// 每个词单独处理：已唱词保持原色，当前词在自己的矩形内从左向右羽化
+  /// 填充，之后的词整词压暗。词与词之间不会互相影响，因此停顿后的下一个
+  /// 词不会因为前沿跨过间隔而整词突然变亮。
+  void _paintDim(Canvas canvas, Size size, _SweepCursor cursor) {
+    final current = cursor.current;
     final dimPaint = Paint()
       ..color = _dimmed
       ..blendMode = BlendMode.dstIn;
 
     for (final row in layout.rows) {
-      // 找到该视觉行上第一个尚未唱完的片段。
-      _RowSegment? pending;
-      for (final segment in row.segments) {
-        if (segment.wordIndex >= sweep.index) {
-          pending = segment;
-          break;
-        }
-      }
-
-      // 整行都已唱完，保持全亮。
-      if (pending == null) {
-        continue;
-      }
-
-      // 整行都还没唱，或当前词在该行没有片段。
-      if (pending.wordIndex != sweep.index) {
+      // 当前行之前：整行已唱完；当前行之后：整行未唱。
+      if (current == null || current.rowTop < row.top - 0.5) {
         canvas.drawRect(
           Rect.fromLTRB(0, row.top, size.width, row.bottom),
           dimPaint,
         );
         continue;
       }
-
-      final left = pending.rect.left.clamp(0.0, size.width);
-      final right = pending.rect.right.clamp(left, size.width);
-      if (right > left) {
-        final feather = math.min(40.0, math.max(18.0, size.width * 0.08));
-        final front = left + (right - left + feather) * sweep.progress;
-
-        // 当前词内由全亮渐变到压暗，形成羽化的演唱前沿。
-        canvas.drawRect(
-          Rect.fromLTRB(left, row.top, right, row.bottom),
-          Paint()
-            ..shader = ui.Gradient.linear(
-              Offset(front - feather, 0),
-              Offset(front, 0),
-              const [_opaque, _dimmed],
-            )
-            ..blendMode = BlendMode.dstIn,
-        );
+      if (current.rowTop > row.top + 0.5) {
+        continue;
       }
 
-      if (right < size.width) {
+      var afterStart = double.infinity;
+      for (final segment in row.segments) {
+        final relation = _compareSegment(segment, current);
+        if (relation < 0) {
+          // 已唱完的词，保持原色。
+          continue;
+        }
+        if (relation > 0) {
+          if (segment.rect.left < afterStart) {
+            afterStart = segment.rect.left;
+          }
+          continue;
+        }
+        _paintCurrentSegment(
+          canvas,
+          segment.rect,
+          row,
+          cursor.progress,
+          dimPaint,
+        );
+      }
+      if (afterStart.isFinite && afterStart < size.width) {
         canvas.drawRect(
-          Rect.fromLTRB(right, row.top, size.width, row.bottom),
+          Rect.fromLTRB(afterStart, row.top, size.width, row.bottom),
           dimPaint,
         );
       }
     }
   }
 
-  void _paintGlow(Canvas canvas, _SweepPosition sweep) {
+  static int _compareSegment(_RowSegment segment, _TimedSegment current) {
+    if (segment.wordIndex != current.wordIndex) {
+      return segment.wordIndex < current.wordIndex ? -1 : 1;
+    }
+    if (segment.segmentIndex != current.segmentIndex) {
+      return segment.segmentIndex < current.segmentIndex ? -1 : 1;
+    }
+    return 0;
+  }
+
+  /// 当前词片段：左边缘保持原色，右侧用羽化带过渡到压暗。
+  void _paintCurrentSegment(
+    Canvas canvas,
+    Rect rect,
+    _SweepRow row,
+    double progress,
+    Paint dimPaint,
+  ) {
+    if (rect.width <= 0) {
+      return;
+    }
+    // 羽化带不超过词宽，短词不会把渐变溢出到相邻词。
+    final fade = math.min(layout.fadeWidth, rect.width);
+    final front = rect.left - fade + (rect.width + fade) * progress;
+    final gradStart = front;
+    final gradEnd = front + fade;
+    // 当前词会被上抬，蒙版上沿留出同样的余量，抬起的字形不会被削掉上沿；
+    // 下沿不扩展，避免压到下一视觉行的字形。
+    final top = row.top - _liftSlack;
+    final bottom = row.bottom;
+
+    final visibleStart = math.max(rect.left, gradStart);
+    final visibleEnd = math.min(rect.right, gradEnd);
+    if (visibleEnd > visibleStart) {
+      canvas.drawRect(
+        Rect.fromLTRB(visibleStart, top, visibleEnd, bottom),
+        Paint()
+          ..shader = ui.Gradient.linear(
+            Offset(gradStart, 0),
+            Offset(gradEnd, 0),
+            const [_opaque, _dimmed],
+          )
+          ..blendMode = BlendMode.dstIn,
+      );
+    }
+
+    final solidStart = math.max(rect.left, gradEnd);
+    if (solidStart < rect.right) {
+      canvas.drawRect(
+        Rect.fromLTRB(solidStart, top, rect.right, bottom),
+        dimPaint,
+      );
+    }
+  }
+
+  void _paintGlow(Canvas canvas, _SweepPosition sweep, double lift) {
     final slow = layout.slowWords[sweep.index];
     if (slow == null) {
       return;
     }
 
-    final swell = 4 * sweep.progress * (1 - sweep.progress);
-    if (swell <= 0.01) {
+    final glow = _empEasing(sweep.progress) * slow.blur;
+    if (glow <= 0.01) {
+      return;
+    }
+    final sigma = math.min(0.3, slow.blur * 0.3) * slow.fontSize;
+    if (sigma <= 0.01) {
       return;
     }
 
-    final sigma = _wordGlowBlurSigma * swell;
+    // 整个词共用一层模糊。逐字符 saveLayer + blur 在真机上会造成明显掉帧，
+    // 掉帧会让短词的扫光一次跳一大段，反而比辉光本身更显眼。
+    // 裁剪到当前词附近，避免光晕盖到相邻词上、随脉冲改变邻词颜色。
+    final glowBounds = slow.bounds.inflate(sigma * 2 + 4);
     canvas.saveLayer(
-      slow.bounds.inflate(24 + sigma * 2),
+      glowBounds,
       Paint()
         ..imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma)
         ..colorFilter = ui.ColorFilter.mode(
-          layout.sungColor.withValues(alpha: _wordGlowAlpha * swell),
+          layout.sungColor.withValues(alpha: _wordGlowAlpha * glow),
           BlendMode.srcIn,
         ),
     );
-    _paintSlowWord(canvas, slow, sweep.progress, _wordLift * sweep.progress);
+    canvas.clipRect(glowBounds);
+    _paintSlowWord(canvas, slow, sweep.progress, lift);
     canvas.restore();
   }
 
@@ -984,56 +1346,38 @@ class _SweepPainter extends CustomPainter {
   }
 }
 
-/// 长音词动画强度，0 表示按普通词处理。
-double _slowWordIntensity(LyricWord word) {
-  final characters = word.text.length;
+/// 长音词是否符合逐字强调条件。
+///
+/// 对齐 applemusic-like-lyrics：中日韩词只看时长；其他文字还要求长度
+/// 在 2–7 个字符之间，避免整句英文被拆成逐字动画。
+bool _shouldEmphasize(LyricWord word) {
   final durationMs = (word.end - word.start).inMilliseconds;
-  if (characters == 0 || durationMs < _slowWordMinDurationMs) {
-    return 0;
+  if (durationMs < _slowWordMinDurationMs) {
+    return false;
   }
-  if (durationMs / characters <= _slowWordCharDurationThresholdMs) {
-    return 0;
+  final text = word.text.trim();
+  if (text.isEmpty) {
+    return false;
   }
-  if (_usesSimpleWordAnimation(word.text)) {
-    return 0;
+  if (_isCjkText(text)) {
+    return true;
   }
-  return (durationMs - _slowWordCharDurationThresholdMs * characters) / 1000;
+  final length = text.characters.length;
+  return length >= 2 && length <= 7;
 }
 
-double _slowWordScaleAmplitude(double intensity) {
-  final value = _slowWordMaxScaleIncrease * intensity;
-  return value.clamp(0.0, _slowWordMaxScaleIncrease);
-}
-
-double _slowWordDipAmplitude(double intensity) {
-  final value = _slowWordMaxDip * intensity;
-  return value.clamp(0.0, _slowWordMaxDip);
-}
-
-/// 中日韩文字与阿拉伯、天城文按整词呈现即可，逐字动画反而破坏排版。
-bool _usesSimpleWordAnimation(String text) {
+bool _isCjkText(String text) {
   var meaningful = 0;
-  var allCjk = true;
-  var hasComplexScript = false;
-
   for (final code in text.runes) {
     if (_isBlank(code) || _isPunctuation(code)) {
       continue;
     }
     meaningful++;
-    if (_isCjkOrHangul(code)) {
-      continue;
-    }
-    allCjk = false;
-    if (_isArabicOrDevanagari(code)) {
-      hasComplexScript = true;
+    if (!_isCjkOrHangul(code)) {
+      return false;
     }
   }
-
-  if (meaningful == 0) {
-    return false;
-  }
-  return allCjk || hasComplexScript;
+  return meaningful > 0;
 }
 
 bool _isBlank(int code) {
@@ -1067,10 +1411,4 @@ bool _isCjkOrHangul(int code) {
       (code >= 0xF900 && code <= 0xFAFF) ||
       (code >= 0x3040 && code <= 0x30FF) ||
       (code >= 0xAC00 && code <= 0xD7AF);
-}
-
-bool _isArabicOrDevanagari(int code) {
-  return (code >= 0x0600 && code <= 0x06FF) ||
-      (code >= 0x0750 && code <= 0x077F) ||
-      (code >= 0x0900 && code <= 0x097F);
 }

@@ -7,6 +7,7 @@ import 'app/app.dart';
 import 'core/audio/audio_handler_provider.dart';
 import 'core/audio/audio_session_config.dart';
 import 'core/audio/melo_audio_handler.dart';
+import 'core/diagnostics/lyrics_diagnostics.dart';
 import 'features/settings/data/settings_repository.dart';
 import 'features/settings/settings_controller.dart';
 
@@ -37,6 +38,9 @@ Future<void> main() async {
   audioHandler.setNotificationControlsEnabled(
     initialSettings.notificationControlsEnabled,
   );
+
+  // 逐字歌词诊断日志；排查结束后关闭 LyricsDiagnostics.enabled。
+  await LyricsDiagnostics.start();
 
   runApp(
     ProviderScope(
