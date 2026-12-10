@@ -52,11 +52,34 @@ class LyricsPage extends ConsumerStatefulWidget {
 class _LyricsPageState extends ConsumerState<LyricsPage> {
   var _synced = true;
 
+  /// 歌词同步控件是否显示在页面上。
+  var _syncControlsVisible = false;
+
   void _setSynced(bool value) {
     if (_synced == value) {
       return;
     }
-    setState(() => _synced = value);
+    setState(() {
+      _synced = value;
+      if (!value) {
+        // 静态歌词没有时间轴，同步控制不再有意义。
+        _syncControlsVisible = false;
+      }
+    });
+  }
+
+  /// 打开歌词设置抽屉；同步控件已显示时，「更多」只负责收起控件。
+  void _handleMorePressed() {
+    if (_syncControlsVisible) {
+      setState(() => _syncControlsVisible = false);
+      return;
+    }
+    final hasLyrics = ref.read(currentLyricsProvider).asData?.value != null;
+    showLyricsSettingsSheet(
+      context,
+      showSyncAction: _synced && hasLyrics,
+      onShowSyncControls: () => setState(() => _syncControlsVisible = true),
+    );
   }
 
   void _seekTo(Duration position) {
@@ -163,9 +186,10 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
                       _LyricsControls(
                         colors: colors,
                         synced: _synced,
+                        syncControlsVisible: _syncControlsVisible,
                         showModeLabels: widget.showModeLabels,
                         onSyncedChanged: _setSynced,
-                        onMore: () => showLyricsSettingsSheet(context),
+                        onMore: _handleMorePressed,
                       ),
                     ],
                   ),
@@ -188,6 +212,8 @@ class _LyricsColors {
     required this.lyricHighlight,
     required this.playPauseContainer,
     required this.playPauseContent,
+    required this.syncButtonContainer,
+    required this.syncButtonContent,
   });
 
   factory _LyricsColors.from(ColorScheme scheme) {
@@ -205,6 +231,8 @@ class _LyricsColors {
       ),
       playPauseContainer: scheme.tertiaryFixedDim,
       playPauseContent: scheme.onTertiaryFixed,
+      syncButtonContainer: scheme.secondaryFixedDim,
+      syncButtonContent: scheme.onSecondaryFixed,
     );
   }
 
@@ -217,6 +245,8 @@ class _LyricsColors {
   final Color lyricHighlight;
   final Color playPauseContainer;
   final Color playPauseContent;
+  final Color syncButtonContainer;
+  final Color syncButtonContent;
 }
 
 /// 在背景上优先使用 [preferred]，对比度不足时回落到 [fallback] 或黑白。
@@ -1799,6 +1829,7 @@ class _LyricsControls extends ConsumerStatefulWidget {
   const _LyricsControls({
     required this.colors,
     required this.synced,
+    required this.syncControlsVisible,
     required this.onSyncedChanged,
     required this.onMore,
     this.showModeLabels = true,
@@ -1806,6 +1837,7 @@ class _LyricsControls extends ConsumerStatefulWidget {
 
   final _LyricsColors colors;
   final bool synced;
+  final bool syncControlsVisible;
   final bool showModeLabels;
   final ValueChanged<bool> onSyncedChanged;
   final VoidCallback onMore;
@@ -1865,6 +1897,9 @@ class _LyricsControlsState extends ConsumerState<_LyricsControls> {
     final track = ref.watch(
       playerControllerProvider.select((state) => state.track),
     );
+    final syncOffset = ref.watch(
+      lyricsDisplaySettingsProvider.select((settings) => settings.syncOffset),
+    );
 
     final totalDuration = duration != null && duration > Duration.zero
         ? duration
@@ -1876,6 +1911,32 @@ class _LyricsControlsState extends ConsumerState<_LyricsControls> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => SizeTransition(
+              sizeFactor: animation,
+              alignment: Alignment.topCenter,
+              child: FadeTransition(opacity: animation, child: child),
+            ),
+            child: !widget.syncControlsVisible
+                ? const SizedBox(
+                    key: ValueKey('sync-controls-hidden'),
+                    width: double.infinity,
+                  )
+                : Padding(
+                    key: const ValueKey('sync-controls'),
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _LyricsSyncControls(
+                      colors: colors,
+                      offset: syncOffset,
+                      onChanged: ref
+                          .read(lyricsDisplaySettingsProvider.notifier)
+                          .setSyncOffset,
+                    ),
+                  ),
+          ),
           Row(
             children: [
               _PlayPauseButton(
@@ -1996,6 +2057,165 @@ class _LyricsControlsState extends ConsumerState<_LyricsControls> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 歌词同步控制：与 PixelPlayer 的 `LyricsSyncControls` 一致的胶囊按钮组。
+///
+/// 细调步进 0.1s、快速步进 0.5s；中间显示当前偏移，点按可复位。
+/// 偏移范围前后各 10 秒，到达边界后对应按钮禁用。
+class _LyricsSyncControls extends StatelessWidget {
+  const _LyricsSyncControls({
+    required this.colors,
+    required this.offset,
+    required this.onChanged,
+  });
+
+  final _LyricsColors colors;
+  final Duration offset;
+  final ValueChanged<Duration> onChanged;
+
+  static const _maxMs = 10000;
+  static const _fineStepMs = 100;
+  static const _coarseStepMs = 500;
+
+  static String _format(int milliseconds) {
+    if (milliseconds == 0) {
+      return '0s';
+    }
+    final seconds = (milliseconds / 1000).toStringAsFixed(1);
+    return '${milliseconds > 0 ? '+' : ''}${seconds}s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final milliseconds = offset.inMilliseconds.clamp(-_maxMs, _maxMs);
+    final canDecrease = milliseconds > -_maxMs;
+    final canIncrease = milliseconds < _maxMs;
+
+    void adjust(int delta) {
+      onChanged(
+        Duration(milliseconds: (milliseconds + delta).clamp(-_maxMs, _maxMs)),
+      );
+    }
+
+    return Container(
+      height: 52,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colors.controlContainer,
+        borderRadius: BorderRadius.circular(50),
+      ),
+      child: Row(
+        children: [
+          _SyncStepButton(
+            colors: colors,
+            label: '−0.5',
+            onTap: canDecrease ? () => adjust(-_coarseStepMs) : null,
+          ),
+          const SizedBox(width: 6),
+          _SyncStepButton(
+            colors: colors,
+            label: '−0.1',
+            onTap: canDecrease ? () => adjust(-_fineStepMs) : null,
+          ),
+          const SizedBox(width: 6),
+          _SyncStepButton(
+            colors: colors,
+            label: _format(milliseconds),
+            flex: 13,
+            filled: milliseconds != 0,
+            fontSize: 12,
+            onTap: milliseconds == 0 ? null : () => onChanged(Duration.zero),
+          ),
+          const SizedBox(width: 6),
+          _SyncStepButton(
+            colors: colors,
+            label: '+0.1',
+            onTap: canIncrease ? () => adjust(_fineStepMs) : null,
+          ),
+          const SizedBox(width: 6),
+          _SyncStepButton(
+            colors: colors,
+            label: '+0.5',
+            onTap: canIncrease ? () => adjust(_coarseStepMs) : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 单个胶囊按钮：默认使用 secondaryFixedDim 填充，对齐 PixelPlayer 的
+/// M3 Expressive 按钮配色；居中复位按钮在偏移为零时改为无底色文本。
+class _SyncStepButton extends StatelessWidget {
+  const _SyncStepButton({
+    required this.colors,
+    required this.label,
+    required this.onTap,
+    this.flex = 10,
+    this.filled = true,
+    this.fontSize = 11,
+  });
+
+  final _LyricsColors colors;
+  final String label;
+  final VoidCallback? onTap;
+  final int flex;
+  final bool filled;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final enabled = onTap != null;
+    final background = filled
+        ? (enabled
+              ? colors.syncButtonContainer
+              : colors.syncButtonContainer.withValues(alpha: 0.4))
+        : Colors.transparent;
+    final foreground = filled
+        ? (enabled
+              ? colors.syncButtonContent
+              : colors.syncButtonContent.withValues(alpha: 0.38))
+        : colors.controlContent;
+
+    return Expanded(
+      flex: flex,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        height: 44,
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(50),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap == null
+                ? null
+                : () {
+                    AppHaptics.selectionClick();
+                    onTap!();
+                  },
+            customBorder: const StadiumBorder(),
+            child: Center(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w700,
+                  color: foreground,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
