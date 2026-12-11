@@ -15,9 +15,11 @@ import '../../shared/haptics/app_haptics.dart';
 import '../../shared/widgets/circle_icon_button.dart';
 import '../search/data/search_models.dart';
 import '../settings/settings_controller.dart';
+import 'data/lyrics/lyric_interlude.dart';
 import 'data/lyrics_models.dart';
 import 'lyrics_controller.dart';
 import 'player_controller.dart';
+import 'widgets/interlude_dots.dart';
 import 'widgets/karaoke_lyric_line.dart';
 import 'widgets/lyrics_clock.dart';
 import 'widgets/lyrics_motion.dart';
@@ -785,6 +787,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   /// 行激活相对第一个词的提前量。
   static const _activationLead = Duration(milliseconds: 600);
 
+  /// 滚动结束后允许恢复自动对齐的等待时间，对齐 AMLL 的 500ms。
+  static const _autoAlignResumeDelay = Duration(milliseconds: 500);
+
   final _scroll = ScrollController();
   final _viewportKey = GlobalKey();
   final _lineKeys = <int, GlobalKey>{};
@@ -809,6 +814,10 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   static const _boundaryWindow = 16;
 
   List<Duration> _activationStarts = const [];
+  List<LyricInterlude> _interludes = const [];
+
+  /// 当前所在间奏的锚点行；null 表示不在间奏中。
+  int? _activeInterludeAnchor;
   bool _playing = false;
   Duration? _maxDuration;
   var _currentIndex = -1;
@@ -817,6 +826,16 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   var _blurSuspended = false;
   Timer? _blurTimer;
   var _hasAligned = false;
+
+  /// 用户手动滚动后自动对齐是否处于挂起状态。
+  ///
+  /// 与 AMLL 的 `isAutoAlignSuspended` 对齐：滚动期间以及滚动结束后
+  /// 500ms 内的焦点变化都不移动视口，直到下一次焦点切换才恢复跟随。
+  var _autoAlignSuspended = false;
+  DateTime? _scrollEndedAt;
+
+  /// 上一次位置流的时间戳，用于识别播放中的跳转。
+  Duration? _lastStreamedPosition;
 
   /// 当前行索引；单独用 notifier 下发，避免行切换时重建整棵歌词列表。
   late final ValueNotifier<int> _currentLine;
@@ -846,6 +865,10 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
   void initState() {
     super.initState();
     _activationStarts = _computeActivationStarts(widget.lines);
+    _interludes = computeLyricInterludes(
+      lines: widget.lines,
+      activationStarts: _activationStarts,
+    );
     _maxDuration = widget.lines.isEmpty ? null : widget.lines.last.end;
     _position = ref.read(playerPositionProvider);
     _clock = LyricsClock(
@@ -870,11 +893,12 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     _blurFactor = ValueNotifier<double>(1);
     _blurFade.addListener(_handleBlurFadeChanged);
     _position.addListener(_handlePositionChanged);
-    _currentIndex = _indexAt(
-      widget.lines,
-      _activationStarts,
-      _clock.value + widget.syncOffset,
-    );
+    final initialPosition = _clock.value + widget.syncOffset;
+    final initialInterlude = interludeAt(_interludes, initialPosition);
+    _activeInterludeAnchor = initialInterlude?.anchorIndex;
+    _currentIndex = initialInterlude != null
+        ? -1
+        : _indexAt(widget.lines, _activationStarts, initialPosition);
     _currentLine = ValueNotifier<int>(_currentIndex);
     _lastIndex = _currentIndex;
     _motion.settle(widget.lines.length, activeIndex: _currentIndex);
@@ -882,6 +906,13 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _alignTo(_currentIndex);
+        }
+      });
+    } else if (initialInterlude != null && initialInterlude.anchorIndex >= 0) {
+      // 从中途打开歌词页且正处在间奏时，把视口对齐到间奏锚点行。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _alignTo(initialInterlude.anchorIndex, activeIndex: -1);
         }
       });
     }
@@ -899,23 +930,15 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     widget.romanizationReveal.addListener(_handleRevealTick);
   }
 
-  /// 一行的自然结束时间：最后一个词的结束时间，而不是被拉到下一行起点的
-  /// 展示用 end。提前激活只能进入两行之间的空隙，不能吞掉上一行的尾音。
-  static Duration _naturalEnd(LyricLine line) {
-    final words = line.words;
-    if (words != null && words.isNotEmpty) {
-      return words.last.end;
-    }
-    return line.end;
-  }
-
   /// 计算每行的激活时间：最多提前 600ms，且不早于上一行最后一个词结束。
   static List<Duration> _computeActivationStarts(List<LyricLine> lines) {
     final result = <Duration>[];
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index];
       final raw = line.start - _activationLead;
-      final safe = index > 0 ? _naturalEnd(lines[index - 1]) : Duration.zero;
+      final safe = index > 0
+          ? lyricNaturalEnd(lines[index - 1])
+          : Duration.zero;
       var activation = raw > safe ? raw : safe;
       if (activation < Duration.zero) {
         activation = Duration.zero;
@@ -930,11 +953,27 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
 
   /// 播放位置变化时校准时钟；行索引由时钟逐帧推进。
   void _handlePositionChanged() {
+    final previous = _lastStreamedPosition;
+    final current = _position.value;
+    _lastStreamedPosition = current;
     _clock.sync(playing: _playing, max: _maxDuration);
+    // 位置流约 5Hz，正常推进的单次间隔远小于 1 秒；超过阈值视为跳转。
+    final jumped =
+        previous != null &&
+        (current - previous).abs() > const Duration(seconds: 1);
     LyricsDiagnostics.trace('view.pos', {
-      'positionMs': _position.value.inMilliseconds,
+      'positionMs': current.inMilliseconds,
       'clockMs': _clock.value.inMilliseconds,
+      'jumped': jumped,
     });
+    if (jumped) {
+      // 跳转播放进度时立即恢复自动对齐并重新定位焦点，对齐 AMLL 的
+      // `isTimeJumped -> resetScroll`。
+      _autoAlignSuspended = false;
+      _scrollEndedAt = null;
+      _updateCurrentIndex(_clock.value + widget.syncOffset, force: true);
+      return;
+    }
     _updateCurrentIndex(_clock.value + widget.syncOffset);
   }
 
@@ -966,48 +1005,100 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     }
   }
 
-  void _updateCurrentIndex(Duration position) {
-    final index = _indexAt(widget.lines, _activationStarts, position);
-    if (index == _currentIndex) {
+  void _updateCurrentIndex(Duration position, {bool force = false}) {
+    final rawIndex = _indexAt(widget.lines, _activationStarts, position);
+    final interlude = interludeAt(_interludes, position);
+    // 间奏期间没有高亮行，三点动画成为焦点。
+    final index = interlude == null ? rawIndex : -1;
+    final interludeAnchor = interlude?.anchorIndex;
+    final focusChanged =
+        index != _currentIndex || interludeAnchor != _activeInterludeAnchor;
+    if (!focusChanged && !force) {
       return;
     }
     if (SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          _updateCurrentIndex(_clock.value + widget.syncOffset);
+          _updateCurrentIndex(_clock.value + widget.syncOffset, force: force);
         }
       });
       return;
     }
-    final line = index >= 0 && index < widget.lines.length
-        ? widget.lines[index]
-        : null;
-    LyricsDiagnostics.log('view.index', {
-      'from': _currentIndex,
-      'to': index,
-      'clockMs': position.inMilliseconds,
-      'syncOffsetMs': widget.syncOffset.inMilliseconds,
-      'rawPosMs': _position.value.inMilliseconds,
-      'lineStartMs': line?.start.inMilliseconds,
-      'lineEndMs': line?.end.inMilliseconds,
-      'text': line?.text,
-    });
-    _currentIndex = index;
-    if (index != _lastIndex) {
-      _lastIndex = index;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
-        final target = _currentIndex;
-        // 行内 painter 的 active 与行级 alpha/滚动必须同帧切换。
-        // 先切 active、下一帧才启动 motion 会让新行以“激活遮罩 + 非激活
-        // 透明度”画一帧，看起来就是一次颜色闪变。
-        _currentLine.value = target;
-        _alignTo(target);
+    _activeInterludeAnchor = interludeAnchor;
+    if (focusChanged) {
+      final line = index >= 0 && index < widget.lines.length
+          ? widget.lines[index]
+          : null;
+      LyricsDiagnostics.log('view.index', {
+        'from': _currentIndex,
+        'to': index,
+        'clockMs': position.inMilliseconds,
+        'syncOffsetMs': widget.syncOffset.inMilliseconds,
+        'rawPosMs': _position.value.inMilliseconds,
+        'lineStartMs': line?.start.inMilliseconds,
+        'lineEndMs': line?.end.inMilliseconds,
+        'interludeStartMs': interlude?.start.inMilliseconds,
+        'interludeEndMs': interlude?.end.inMilliseconds,
+        'text': line?.text,
       });
     }
+    _currentIndex = index;
+    _lastIndex = index;
+
+    // 用户刚滚动过：焦点仍然跟着播放更新高亮，但视口暂时不跟随；
+    // 等下一次焦点切换且滚动结束满 500ms 后再恢复自动对齐。
+    final suspended = _autoAlignSuspended;
+    final resume = suspended && _canResumeAutoAlign && index >= 0;
+    if (resume) {
+      _autoAlignSuspended = false;
+      _scrollEndedAt = null;
+    }
+    final skipScroll = suspended && !resume;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final target = _currentIndex;
+      // 行内 painter 的 active 与行级 alpha/滚动必须同帧切换。
+      // 先切 active、下一帧才启动 motion 会让新行以“激活遮罩 + 非激活
+      // 透明度”画一帧，看起来就是一次颜色闪变。
+      _currentLine.value = target;
+      if (target >= 0) {
+        if (skipScroll || _dragging || _autoAlignSuspended) {
+          // 视口不跟随，但高亮与行级动效必须切到新行。
+          _motion.begin(
+            lineCount: widget.lines.length,
+            activeIndex: target,
+            scrollDelta: 0,
+          );
+        } else {
+          _alignTo(target);
+        }
+      } else if (interlude != null) {
+        _alignToInterlude(interlude);
+      }
+    });
+  }
+
+  /// 播放进入间奏：去掉高亮并对齐到锚点行或首行之前的空位。
+  void _alignToInterlude(LyricInterlude interlude) {
+    // 拖动中或自动对齐挂起时不做滚动对齐，但行级高亮必须切走，
+    // 否则上一行会一直保持全亮。
+    if (!_dragging && !_autoAlignSuspended && interlude.anchorIndex >= 0) {
+      _alignTo(interlude.anchorIndex, activeIndex: -1);
+      return;
+    }
+    _deactivateLines();
+  }
+
+  void _deactivateLines() {
+    _motion.begin(
+      lineCount: widget.lines.length,
+      activeIndex: -1,
+      scrollDelta: 0,
+    );
   }
 
   /// 把连续的模糊渐变量量化成少量档位，显著减少远处行的重建次数。
@@ -1041,12 +1132,20 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     _lineKeys.clear();
     _lastIndex = -1;
     _hasAligned = false;
+    _autoAlignSuspended = false;
+    _scrollEndedAt = null;
+    _lastStreamedPosition = null;
     _activationStarts = _computeActivationStarts(widget.lines);
-    _currentIndex = _indexAt(
-      widget.lines,
-      _activationStarts,
-      _clock.value + widget.syncOffset,
+    _interludes = computeLyricInterludes(
+      lines: widget.lines,
+      activationStarts: _activationStarts,
     );
+    final position = _clock.value + widget.syncOffset;
+    final initialInterlude = interludeAt(_interludes, position);
+    _activeInterludeAnchor = initialInterlude?.anchorIndex;
+    _currentIndex = initialInterlude != null
+        ? -1
+        : _indexAt(widget.lines, _activationStarts, position);
     _lastIndex = _currentIndex;
     _maxDuration = widget.lines.isEmpty ? null : widget.lines.last.end;
     LyricsDiagnostics.key('view.lyrics', {
@@ -1064,6 +1163,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
       _currentLine.value = _currentIndex;
       if (_currentIndex >= 0) {
         _alignTo(_currentIndex);
+      } else if (initialInterlude != null &&
+          initialInterlude.anchorIndex >= 0) {
+        _alignTo(initialInterlude.anchorIndex, activeIndex: -1);
       } else {
         _motion.settle(widget.lines.length, activeIndex: -1);
       }
@@ -1146,7 +1248,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     );
   }
 
-  /// 开始手动翻阅：立即关闭模糊，并取消待恢复的计时。
+  /// 开始手动翻阅：立即关闭模糊，并挂起自动对齐。
   void _onScrollStarted() {
     // 拖动优先：先把当前的绘制期补偿折算回滚动位置，避免手势开始时跳动。
     if (_revealAnchorTop != null) {
@@ -1154,12 +1256,16 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     }
     _blurTimer?.cancel();
     _blurTimer = null;
+    _autoAlignSuspended = true;
+    _scrollEndedAt = null;
     _setDragging(true);
     _setBlurSuspended(true);
   }
 
-  /// 结束手动翻阅：停止自动对齐，稍后才恢复模糊。
+  /// 结束手动翻阅：记录结束时刻。自动对齐要等下一次焦点切换且滚动结束
+  /// 满 500ms 才恢复；模糊仍按原来的延迟单独恢复。
   void _onScrollEnded() {
+    _scrollEndedAt = DateTime.now();
     _setDragging(false);
     _blurTimer?.cancel();
     _blurTimer = Timer(_blurRestoreDelay, () {
@@ -1170,14 +1276,11 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     });
   }
 
-  /// 本次行切换的位移时长：间隔越密，位移越快。
-  int _moveDurationFor(int index) {
-    if (index <= 0) {
-      return LyricsMotionSpec.lineMoveMaxDurationMs;
-    }
-    final gap =
-        widget.lines[index].start - _naturalEnd(widget.lines[index - 1]);
-    return LyricsMotionSpec.moveDurationForGap(gap.inMilliseconds);
+  /// 滚动结束已满自动对齐的恢复等待时间。
+  bool get _canResumeAutoAlign {
+    final endedAt = _scrollEndedAt;
+    return endedAt != null &&
+        DateTime.now().difference(endedAt) >= _autoAlignResumeDelay;
   }
 
   /// 译文/罗马音展开或收起时，所有行的高度都会连续变化。这里只在动画开始时
@@ -1267,7 +1370,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     return (top: top, height: box.size.height);
   }
 
-  void _alignTo(int index) {
+  void _alignTo(int index, {int? activeIndex}) {
     if (_dragging || index < 0 || index >= widget.lines.length) {
       return;
     }
@@ -1307,7 +1410,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
         'scrollOffset': _scroll.offset,
         'clockMs': _clock.value.inMilliseconds,
       });
-      _motion.settle(widget.lines.length, activeIndex: index);
+      _motion.settle(widget.lines.length, activeIndex: activeIndex ?? index);
       return;
     }
 
@@ -1316,7 +1419,6 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
     // 绘制期补偿在跳转同时撤掉，视觉位移要把它一并计入。
     final delta = offset - _scroll.offset;
     final visualDelta = delta + revealShift;
-    final moveMs = _moveDurationFor(index);
     LyricsDiagnostics.log('view.align', {
       'index': index,
       'first': false,
@@ -1325,7 +1427,6 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
       'offset': offset,
       'delta': delta,
       'visualDelta': visualDelta,
-      'moveMs': moveMs,
       'scrollOffset': _scroll.offset,
       'clockMs': _clock.value.inMilliseconds,
     });
@@ -1338,15 +1439,25 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
         'visualDelta': visualDelta,
         'viewportHeight': viewportHeight,
       });
-      _motion.settle(widget.lines.length, activeIndex: index);
+      _motion.settle(widget.lines.length, activeIndex: activeIndex ?? index);
       return;
     }
 
     _motion.begin(
       lineCount: widget.lines.length,
-      activeIndex: index,
+      activeIndex: activeIndex ?? index,
       scrollDelta: visualDelta,
-      moveDurationMs: moveMs,
+    );
+  }
+
+  Widget _buildInterludeDots(LyricInterlude interlude) {
+    return LyricInterludeDots(
+      key: ValueKey(interlude.start),
+      interlude: interlude,
+      clock: _clock,
+      color: widget.colors.content,
+      fontSize: widget.fontSize,
+      timeOffset: widget.syncOffset,
     );
   }
 
@@ -1380,6 +1491,11 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
       });
     }
 
+    final interludeByAnchor = <int, LyricInterlude>{
+      for (final interlude in _interludes) interlude.anchorIndex: interlude,
+    };
+    final leadingInterlude = interludeByAnchor[-1];
+
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is ScrollStartNotification &&
@@ -1411,7 +1527,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (var index = 0; index < widget.lines.length; index++)
+                  if (leadingInterlude != null)
+                    _buildInterludeDots(leadingInterlude),
+                  for (var index = 0; index < widget.lines.length; index++) ...[
                     _LyricLineLayer(
                       key: _lineKeys.putIfAbsent(index, GlobalKey.new),
                       motion: _motion,
@@ -1444,6 +1562,9 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView>
                         ),
                       ),
                     ),
+                    if (interludeByAnchor[index] != null)
+                      _buildInterludeDots(interludeByAnchor[index]!),
+                  ],
                 ],
               ),
             ),
@@ -1552,10 +1673,10 @@ class _LyricLineLayer extends StatefulWidget {
 }
 
 class _LyricLineLayerState extends State<_LyricLineLayer> {
-  /// 只为当前行附近的歌词逐帧更新，远处行由量化后的模糊系数驱动。
+  /// 只有当前行附近的歌词逐帧更新；远处行按距离分档静态处理。
   ///
   /// 逐帧模糊需要重新光栅化，窗口越大越容易掉帧；4 行足够覆盖视口内的
-  /// 过渡，更远的行直接用静态的低亮度/模糊。
+  /// 过渡。更远的行分档计算，超出边界窗口后不再施加模糊。
   static const _animateWindow = 4;
 
   /// 按 0.25px 量化并缓存模糊滤镜：
@@ -1575,12 +1696,22 @@ class _LyricLineLayerState extends State<_LyricLineLayer> {
     );
   }
 
-  late bool _far = _isFar(widget.activeLine.value);
-
-  bool _isFar(int active) {
+  /// 0 为逐帧动画窗口，1/2 为远行档位，3 表示已在可视范围之外。
+  int _bucketFor(int active) {
     final distance = active < 0 ? widget.index : (widget.index - active).abs();
-    return distance > _animateWindow;
+    if (distance <= _animateWindow) {
+      return 0;
+    }
+    if (distance <= _animateWindow * 2) {
+      return 1;
+    }
+    if (distance <= widget.boundaryWindow) {
+      return 2;
+    }
+    return 3;
   }
+
+  late int _bucket = _bucketFor(widget.activeLine.value);
 
   @override
   void initState() {
@@ -1595,16 +1726,16 @@ class _LyricLineLayerState extends State<_LyricLineLayer> {
       oldWidget.activeLine.removeListener(_handleActive);
       widget.activeLine.addListener(_handleActive);
     }
-    _far = _isFar(widget.activeLine.value);
+    _bucket = _bucketFor(widget.activeLine.value);
   }
 
-  /// 只有跨过近/远边界时才重建；同一区间内的动画由 motion 自己驱动。
+  /// 只有跨过距离档位时才重建；同一档位内的动画由 motion 自己驱动。
   void _handleActive() {
-    final far = _isFar(widget.activeLine.value);
-    if (far == _far) {
+    final bucket = _bucketFor(widget.activeLine.value);
+    if (bucket == _bucket) {
       return;
     }
-    setState(() => _far = far);
+    setState(() => _bucket = bucket);
   }
 
   @override
@@ -1615,27 +1746,32 @@ class _LyricLineLayerState extends State<_LyricLineLayer> {
 
   @override
   Widget build(BuildContext context) {
-    final active = widget.activeLine.value;
-    final distance = active < 0 ? widget.index : (widget.index - active).abs();
-
-    if (_far) {
+    if (_bucket != 0) {
+      // 远行按档位取固定透明度与模糊；窗口外（bucket 3）不再模糊，
+      // 这部分歌词通常已经在视口之外，模糊只会白白消耗光栅化。
+      final representative = _bucket == 1
+          ? _animateWindow + 1
+          : widget.boundaryWindow;
+      final alpha = _bucket == 3
+          ? LyricsMotionSpec.minEmphasis
+          : LyricsMotionSpec.emphasisAt(representative);
+      final blur = _bucket == 3
+          ? 0.0
+          : LyricsMotionSpec.blurForDistance(representative);
       final decorated = ValueListenableBuilder<double>(
         valueListenable: widget.blurFactor,
         child: widget.child,
         builder: (context, factor, child) {
           return _decorate(
             child!,
-            alpha: LyricsMotionSpec.minEmphasis,
+            alpha: alpha,
             scale: LyricsMotionSpec.inactiveScale,
             offset: 0,
-            blur:
-                LyricsMotionSpec.blurFor(LyricsMotionSpec.minEmphasis) * factor,
+            blur: blur * factor,
           );
         },
       );
-      return distance <= widget.boundaryWindow
-          ? RepaintBoundary(child: decorated)
-          : decorated;
+      return _bucket <= 2 ? RepaintBoundary(child: decorated) : decorated;
     }
 
     // 模糊只跟距离有关，不随过渡进度逐帧变化；否则每一帧都要重新
@@ -1651,9 +1787,7 @@ class _LyricLineLayerState extends State<_LyricLineLayer> {
         final currentDistance = current < 0
             ? widget.index
             : (widget.index - current).abs();
-        final targetBlur = LyricsMotionSpec.blurFor(
-          LyricsMotionSpec.emphasisAt(currentDistance),
-        );
+        final targetBlur = LyricsMotionSpec.blurForDistance(currentDistance);
         final fade = widget.blurFade.value;
         final result = _decorate(
           child!,

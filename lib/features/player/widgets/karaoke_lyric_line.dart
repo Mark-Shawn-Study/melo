@@ -23,6 +23,13 @@ const _sweepFadeRatio = 0.5;
 /// 蒙版图层在首尾行额外的上下余量，覆盖逐字上抬与辉光溢出。
 const _maskOverflow = 12.0;
 
+/// 蒙版图层左右额外的余量。
+///
+/// 行首的词在强调时会绕词中心放大并向左推挤，左侧墨迹会越过排版盒；
+/// 如果图层从 0 开始，这部分会被硬裁掉，表现为首字左半边消失。
+/// 歌词页左右各有 24dp 留白，取同样的值不会碰到滚动视口边缘。
+const _maskOverflowX = 24.0;
+
 /// 已唱文本整体上抬的高度（逻辑像素，负值向上）。
 ///
 /// 对齐 applemusic-like-lyrics：一个词被唱过之后轻微上浮，当前词按自己的
@@ -1073,14 +1080,21 @@ class _SweepPainter extends CustomPainter {
     // 因此不会出现两层文字叠在一起的重影。
     // 蒙版层上下留出余量：逐字上抬、长音缩放与辉光都可能越过排版盒。
     canvas.saveLayer(
-      Rect.fromLTRB(0, -_maskOverflow, size.width, size.height + _maskOverflow),
+      Rect.fromLTRB(
+        -_maskOverflowX,
+        -_maskOverflow,
+        size.width + _maskOverflowX,
+        size.height + _maskOverflow,
+      ),
       Paint(),
     );
-    // 辉光必须画在基字下面：它是字形周围的光晕，不是覆盖在字形上的亮层。
-    // 画在上面会让强调词的整字颜色随辉光脉冲一起变亮，看起来像颜色跳变。
-    _paintGlow(canvas, sweep, _wordLift * sweep.progress);
+    // 绘制顺序：整行基字 → 清掉并重绘已唱/当前词 → 辉光 → 当前词的字形。
+    // 辉光夹在「清掉当前词」和「重绘当前词」之间，相当于 text-shadow：
+    // 它既不会被 clear 擦掉，也不会盖住字形本身造成整字变亮。
     _paintSung(canvas);
     _paintLifted(canvas, sweep);
+    _paintGlow(canvas, sweep);
+    _paintCurrentWord(canvas, sweep);
     _paintDim(canvas, size, cursor);
     canvas.restore();
   }
@@ -1090,7 +1104,7 @@ class _SweepPainter extends CustomPainter {
     layout.sung.paint(canvas, Offset.zero);
   }
 
-  /// 已唱词整体上抬、当前词按演唱进度上抬。
+  /// 已唱词整体上抬，并清掉当前词在基线上的静态字形。
   ///
   /// 复用整行排版结果做「裁剪 + 平移」：先清掉基线位置的原字形，再在词的
   /// 矩形内把整行平移后重绘一次，只有该词的字形会落进裁剪区。这样既保留了
@@ -1113,6 +1127,34 @@ class _SweepPainter extends CustomPainter {
     if (sweep.progress <= 0 || current >= layout.wordSegments.length) {
       return;
     }
+    final active = Path();
+    if (!_addWordRects(active, layout.wordSegments[current])) {
+      return;
+    }
+    // 只清不画：当前词由 [_paintCurrentWord] 在辉光之后补画。
+    canvas.drawPath(active, Paint()..blendMode = BlendMode.clear);
+  }
+
+  /// 重绘当前词：长音词应用逐字缩放、推挤与上浮，普通词按进度上抬。
+  void _paintCurrentWord(Canvas canvas, _SweepPosition sweep) {
+    final current = sweep.index;
+    if (sweep.progress <= 0 || current < 0) {
+      return;
+    }
+    if (current >= layout.wordSegments.length) {
+      return;
+    }
+
+    // 长音词的缩放、推挤与上浮必须作用在可见字形上。若只在辉光层里做，
+    // 字本身保持不动，肉眼只看得到一层很淡的光晕，等于没有强调效果。
+    final slow = layout.slowWords[current];
+    if (slow != null) {
+      // 长音词的上浮由字符自身的 float 曲线负责，这里不再叠加词级的位移，
+      // 避免唱完后并入“已唱”一侧时回落一截。
+      _paintSlowWord(canvas, slow, sweep.progress, 0);
+      return;
+    }
+
     final active = Path();
     if (!_addWordRects(active, layout.wordSegments[current])) {
       return;
@@ -1221,15 +1263,17 @@ class _SweepPainter extends CustomPainter {
 
       var afterStart = double.infinity;
       for (final segment in row.segments) {
-        final relation = _compareSegment(segment, current);
-        if (relation < 0) {
-          // 已唱完的词，保持原色。
-          continue;
+        if (_compareSegment(segment, current) > 0 &&
+            segment.rect.left < afterStart) {
+          afterStart = segment.rect.left;
         }
-        if (relation > 0) {
-          if (segment.rect.left < afterStart) {
-            afterStart = segment.rect.left;
-          }
+      }
+      // 当前词的压暗范围要一直延伸到下一个词，覆盖强调放大/推挤后越过词框
+      // 的右侧墨迹和辉光；否则进度尚未覆盖的右缘会保持全亮，看起来像被
+      // 提前点亮。
+      final rightLimit = afterStart.isFinite ? afterStart : size.width;
+      for (final segment in row.segments) {
+        if (_compareSegment(segment, current) != 0) {
           continue;
         }
         _paintCurrentSegment(
@@ -1238,7 +1282,9 @@ class _SweepPainter extends CustomPainter {
           row,
           cursor.progress,
           dimPaint,
+          rightLimit,
         );
+        break;
       }
       if (afterStart.isFinite && afterStart < size.width) {
         canvas.drawRect(
@@ -1266,6 +1312,7 @@ class _SweepPainter extends CustomPainter {
     _SweepRow row,
     double progress,
     Paint dimPaint,
+    double rightLimit,
   ) {
     if (rect.width <= 0) {
       return;
@@ -1296,15 +1343,17 @@ class _SweepPainter extends CustomPainter {
     }
 
     final solidStart = math.max(rect.left, gradEnd);
-    if (solidStart < rect.right) {
+    // 终点取下一词的左边缘（或行尾），把当前词放大后越过词框的部分也压暗。
+    final solidEnd = math.max(rect.right, rightLimit);
+    if (solidStart < solidEnd) {
       canvas.drawRect(
-        Rect.fromLTRB(solidStart, top, rect.right, bottom),
+        Rect.fromLTRB(solidStart, top, solidEnd, bottom),
         dimPaint,
       );
     }
   }
 
-  void _paintGlow(Canvas canvas, _SweepPosition sweep, double lift) {
+  void _paintGlow(Canvas canvas, _SweepPosition sweep) {
     final slow = layout.slowWords[sweep.index];
     if (slow == null) {
       return;
@@ -1333,7 +1382,8 @@ class _SweepPainter extends CustomPainter {
         ),
     );
     canvas.clipRect(glowBounds);
-    _paintSlowWord(canvas, slow, sweep.progress, lift);
+    // 与可见字形使用同一套逐字变换，光晕才能贴着字走。
+    _paintSlowWord(canvas, slow, sweep.progress, 0);
     canvas.restore();
   }
 
